@@ -1,4 +1,4 @@
-total_run_time: 86400  # 24 * 3600
+total_run_time: 172800  # 24 * 3600
 
 parameters:
     ug_truth: 10
@@ -11,6 +11,7 @@ ensemble:
     ensemble_size: 20
     sigma_ug: 1.5       # Gaussian N(ug_truth, sigma_ug)
     spread_K: 1.5        # If K is uniform this is max(K+/- simga_K, 0)
+    perturb_vars: ["ug", "K"]
 
 
 data_assimilation:

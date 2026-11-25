@@ -46,6 +46,7 @@ class EkmanRun:
         self.obs_std = sim_config.observations["obs_error"]
         self.obs_vars = sim_config.observations["obs_vars"]
         self.state_vars = sim_config.data_assimilation["state_vars"]
+        self.perturb_vars = sim_config.ensemble["perturb_vars"]
 
 
     def perturb_ug_K(self):
@@ -55,8 +56,10 @@ class EkmanRun:
         ug_sim = self.sim_config.parameters["ug_truth"] + self.sim_config.parameters["ug_error"]
         K_sim = self.sim_config.parameters["K_truth"] + self.sim_config.parameters["K_error"]
         
-        self.ug_ens = ens_dict["ug_ens"] if "ug" in self.state_vars else ug_sim
-        self.K_ens  = ens_dict["K_ens"]  if "K"  in self.state_vars else K_sim
+        n_ens = self.sim_config.ensemble["ensemble_size"]
+
+        self.ug_ens = ens_dict["ug_ens"] if "ug" in self.perturb_vars else np.ones(n_ens) * ug_sim
+        self.K_ens  = ens_dict["K_ens"]  if "K"  in self.perturb_vars else np.ones(n_ens) * K_sim
 
 
     def setup_simulation(self, ug, K):

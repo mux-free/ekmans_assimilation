@@ -116,11 +116,11 @@ class EnsembleCreator:
     def __call__(self):
         param_ens_dict = {}
 
-        if "ug" in self.c.data_assimilation["state_vars"]:
+        if "ug" in self.c.ensemble["perturb_vars"]:
             self.param_ensemble_ug_gauss()
             param_ens_dict["ug_ens"] = self.ug_ens
 
-        if "K" in self.c.data_assimilation["state_vars"]:
+        if "K" in self.c.ensemble["perturb_vars"]:
             if self.K_ens_distri == "uniform":
                 self.param_ensemble_K_uniform()
                 param_ens_dict["K_ens"] = self.K_ens
