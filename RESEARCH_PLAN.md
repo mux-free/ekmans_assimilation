@@ -242,11 +242,7 @@ particular perturbation strategy improves the full atmospheric model.
   https://doi.org/10.1002/asl.1296. A related example of accounting for uncertainty
   in a component without estimating it as an ordinary resolved state; its
   unresolved-scale problem is not identical to frozen K here.
-- Hunt, B. R., Kostelich, E. J. & Szunyogh, I. (2007). *Efficient data
-  assimilation for spatiotemporal chaos: A local ensemble transform Kalman
-  filter.* Physica D 230, 112–126. https://doi.org/10.1016/j.physd.2006.11.008;
-  author preprint https://arxiv.org/abs/physics/0511236.
-  Background for a later deterministic ensemble-transform comparison.
+
 
 The staged design, formulas applied to this column, parameter ranges and
 replicate counts above are proposals for this project; these references do not

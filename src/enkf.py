@@ -4,116 +4,69 @@ from typing import Union, Optional, Sequence, Callable, Any
 
 from .observation_operator import ObservationOperator
 
-def distance_based_localization(
-    r_influ: int,
-    state_dim: int,
-    cov_prior: jnp.ndarray,
-    num_states: int | None = None,
-    periodic: bool = False,
-) -> jnp.ndarray:
+
+
+
+
+
+def gaspari_cohn_localization(
+    positions_a: np.ndarray,
+    positions_b: np.ndarray,
+    r_influ: float | None,
+    period: float | None = None,
+) -> np.ndarray:
     """
-    Apply localization to the covariance matrix.
-
-    Args:
-    r_influ (int): The radius of influence for localization -- grid cells.
-    state_dim (int): The dimension of the state vector.
-    cov_prior (jax.numpy.array): The prior covariance matrix.
-            with shape: [num_states * state_dim, num_states * state_dim]
-
-    Returns:
-    jax.numpy.array: Localized covariance matrix.
-
-    Notes:
-    The taper is the Gaspari-Cohn (1999, eq. 4.10) 5th-order piecewise-rational
-    correlation function, which is compactly supported AND positive
-    semi-definite by construction. This guarantees the Schur (elementwise)
-    product with the sample covariance stays PSD (unlike a hard-truncated
-    Gaussian, which is not a valid correlation function).
-
-    ``r_influ`` is interpreted as the CUTOFF radius: the taper is exactly 0
-    for distances > r_influ. Internally the Gaspari-Cohn half-width is
-    ``c = r_influ / 2`` so that the support ``d <= 2c`` equals ``r_influ``.
+    Construct Gaspari-Cohn localization matrix, where r_influ is the cutoff radius in grid cells.
+    
+    positions_a & positions_b: Arrays with position (state-)indexes of either state or observations
+            If both are state (e.g. np.tile(np.arange(101)),2 ) then we produce rho_xx
+            For state and obs (e.g. np.tile([50,100,150,200],2), we produce rho_xy
+    
+    r_influ: cutoff radius in grid cells
+    period:  Is domain periodic?
     """
 
-    # -- Check assumption of num_state=1 is correct if that if no num_state is passed!!
-    if num_states is None:
-        if cov_prior.shape[0] % state_dim != 0:
-            raise ValueError(
-                "Num_state was None (assumed to be 1), however "
-                f"cov_prior shape {cov_prior.shape} is incompatible with state_dim={state_dim}"
-            )
-        num_states = cov_prior.shape[0] // state_dim
-    # -- Final check covariance matrix has expected shape || expected square atrix with dim: num_states * state_dim
-    expected_dim = num_states * state_dim
-    if cov_prior.shape != (expected_dim, expected_dim):
-        raise ValueError(
-            f"Expected covariance shape {(expected_dim, expected_dim)}, "
-            f"got {cov_prior.shape}. num_states={num_states}, state_dim={state_dim}."
-        )
+    positions_a = np.asarray(positions_a)
+    positions_b = np.asarray(positions_b)
 
-    # --- Make a matrix that shows distance from diagonal
-    idx = jnp.arange(state_dim)
-    dist = jnp.abs(idx[:, None] - idx[None, :])
+    dist = np.abs(positions_a[:, None] - positions_b[None, :])
 
-    # --- If periodic, wrap around corners of matrix
-    if periodic:
-        dist = jnp.minimum(dist, state_dim - dist)
+    if r_influ is None:
+        return np.ones_like(dist, dtype=float)
 
-    # --- Create mask with the Gaspari-Cohn 5th-order correlation function.
-    # r_influ is the cutoff radius; support is d <= r_influ (== 2c), so c=r_influ/2.
-    dist = dist.astype(jnp.float32)
-    c = r_influ / 2.0
-    z = dist / c
+    if r_influ <= 0:
+        raise ValueError("Localization radius must be positive.")
 
-    # Safe z for the 1<z<=2 branch to avoid nan/inf at z=0 poisoning the where.
-    z_safe = jnp.where(dist > 0, z, 1.0)
+    if period is not None:
+        dist = dist % period
+        dist = np.minimum(dist, period - dist)
 
-    gc_near = -0.25 * z**5 + 0.5 * z**4 + (5.0 / 8.0) * z**3 - (5.0 / 3.0) * z**2 + 1.0
+    z = np.minimum(2.0 * dist / r_influ, 2.0)
+    z_safe = np.where(z > 0, z, 1.0)
+
+    gc_near = (
+        -0.25 * z**5
+        + 0.5 * z**4
+        + 5 / 8 * z**3
+        - 5 / 3 * z**2
+        + 1
+    )
+
     gc_far = (
-        (1.0 / 12.0) * z**5
+        1 / 12 * z**5
         - 0.5 * z**4
-        + (5.0 / 8.0) * z**3
-        + (5.0 / 3.0) * z**2
-        - 5.0 * z
-        + 4.0
-        - 2.0 / (3.0 * z_safe)
+        + 5 / 8 * z**3
+        + 5 / 3 * z**2
+        - 5 * z
+        + 4
+        - 2 / (3 * z_safe)
     )
 
-    mask = jnp.where(z <= 1.0, gc_near, jnp.where(z <= 2.0, gc_far, 0.0))
-    # Clamp tiny negative round-off to keep entries in [0, 1].
-    mask = jnp.clip(mask, 0.0, 1.0)
+    rho = np.where(dist >= r_influ, 0.0, np.where(z <= 1.0, gc_near, gc_far))
 
-    # Apply the localization mask to the prior covariance matrix.
-    # Each (state_dim x state_dim) block is multiplied by the same mask, so
-    # tiling the mask across the full matrix lets us do it in one operation.
-    full_mask = jnp.tile(mask, (num_states, num_states))
-    cov_prior_loc = cov_prior * full_mask
-
-    return cov_prior_loc
+    return np.clip(rho, 0.0, 1.0)
 
 
-def make_localization_fn(
-    localization_distance: Optional[int],
-    state_dim: int,
-    num_states: int,
-    periodic: bool,
-) -> Callable[[jnp.ndarray], jnp.ndarray]:
-    """Build the covariance localization closure shared by all filters.
-
-    When ``localization_distance`` is ``None`` the returned function is the
-    identity; otherwise it applies distance-based localization to the prior
-    covariance. Kept in one place so EnKF, AGMF and PFF cannot diverge.
-    """
-    if localization_distance is None:
-        return lambda x: x
-
-    return lambda x: distance_based_localization(
-        r_influ=localization_distance,  # type: ignore[arg-type]
-        state_dim=state_dim,
-        cov_prior=x,
-        num_states=num_states,
-        periodic=periodic,
-    )
 
 
 class EnsembleKalmanFilter:
@@ -123,8 +76,10 @@ class EnsembleKalmanFilter:
         self,
         ensemble_size: int,
         R: np.ndarray,
+        num_params: int = 2,
         num_states: int = 2,
         state_dim: int = 101, 
+        obs_positions: np.ndarray | None = None,
         name: str = "enkf",
         inflation_factor: float = 1.0,
         localization_distance: Optional[int] = None,
@@ -136,31 +91,74 @@ class EnsembleKalmanFilter:
         Args:
         ensemble_size (int): Number of ensemble members.
         R (numpy.array): Observation error covariance matrix.
+        num_params (int): Number of GLOBAL parameters (e.g. ug and K)
+        num_states (int): Number of state-variables (e.g u and v)
+        state_dim (int):  Number of dimension per state-variable (e.g. in column model with 101 heights, this is 101)
+        obs_positions: Observation position given in grid-point indices
         inflation_factor (float): Inflation factor.
         obs_operator (Callable[[np.ndarray], np.ndarray]): Observation operator.
         localization_distance (int): Localization distance.
+        periodic (bool): Are boundaries periodic? 
         """
 
         self.name = name
         self.ensemble_size = ensemble_size
         self.inflation_factor = inflation_factor
         self.random_seed = random_seed
+        self.rng = np.random.default_rng(random_seed)
 
+        self.num_params = num_params
         self.num_states = num_states
         self.state_dim = state_dim
-        self.dofs = self.num_states * self.state_dim
+        
+        # degrees of freedom of state only and of state-parameter
+        self.state_dofs = self.num_states * self.state_dim
+        self.dofs = self.state_dofs + self.num_params
+        
         self.R = R
         self.localization_distance = localization_distance
         self.periodic = periodic
         
-        self.rng = np.random.default_rng(random_seed)
+        # Spatial positions
+        self.state_positions = np.tile(np.arange(state_dim), num_states)
+        self.obs_positions = obs_positions
+        # self.obs_positions = np.tile(obs_positions, num_states)
+        
+        num_obs = self.R.shape[0]
 
-        self.localization = make_localization_fn(
-            self.localization_distance,
-            self.state_dim,
-            self.num_states,
-            self.periodic,
-        )
+        # Construct localization matrices
+        if localization_distance is None:
+            self.rho_xy = np.ones((self.state_dofs, num_obs))
+            self.rho_yy = np.ones((num_obs, num_obs))
+        
+        else:
+
+            if self.obs_positions is None:
+                raise ValueError("obs_positions required for localization")
+            if len(self.obs_positions) != num_obs:
+                raise ValueError(f"obs_positions {self.obs_positions} must match observation dimension {num_obs}.")
+
+            period = state_dim if periodic else None
+
+
+            self.rho_xy = gaspari_cohn_localization(
+                self.state_positions,
+                self.obs_positions,
+                localization_distance,
+                period,
+            )
+
+            self.rho_yy = gaspari_cohn_localization(
+                self.obs_positions,
+                self.obs_positions,
+                localization_distance,
+                period,
+            )
+
+        # Augmented cross-covariance mask for diagnostics
+        self.rho_theta_y = np.ones((self.num_params, num_obs))
+        self.rho_aug = np.vstack([self.rho_theta_y, self.rho_xy])
+        
 
 
     def analysis_step(
@@ -168,7 +166,7 @@ class EnsembleKalmanFilter:
         X: np.ndarray, 
         Y: np.ndarray, 
         y: np.ndarray, 
-        ):
+        ) -> np.ndarray:
         """
         X: (N, D) prior ensemble of estimated variables
         Y: (N, M) predicted observations
@@ -176,28 +174,41 @@ class EnsembleKalmanFilter:
 
         with D: EnsSize, N: StateDim, M: NrObs
         """
+        N = self.ensemble_size
         
-
-        X = X.reshape(self.ensemble_size, -1).T  # State-Matrix has state in rows and ensemble in columns(dofs, N)
-        Y = Y.reshape(self.ensemble_size, -1).T  # ... also here: Ensemble members are columns
+        X = X.reshape(N, self.dofs).T   # State-Matrix has state in rows and ensemble in columns(dofs, N)
+        Y = Y.reshape(N, -1).T          # ... also here: Ensemble members are columns
 
         # Ensemble anomalies
         Xp = X - X.mean(axis=1, keepdims=True)
-        Yp = Y - Y.mean(axis=1, keepdims=True) 
+        Yp = Y - Y.mean(axis=1, keepdims=True)
 
         # Covariances
-        Pxy = Xp @ Yp.T / (self.ensemble_size - 1)
-        Pyy = Yp @ Yp.T / (self.ensemble_size - 1)
+        self.Pxy = Xp @ Yp.T / (N - 1)
+        self.Pyy = Yp @ Yp.T / (N - 1)
+        # self.Pxx = Xp @ Xp.T / (N - 1)
 
-        # Kalman gain
-        self.kalman_gain = np.linalg.solve(Pyy + self.R, Pxy.T).T
+        # Split spatial and parameter cross-covariances
+        self.Pxy_param = self.Pxy[:self.num_params]
+        self.Pxy_state = self.Pxy[self.num_params:]
+    
+        # Localized spatial covariances
+        self.Pxy_state_loc = self.rho_xy * self.Pxy_state
+        self.Pyy_loc = self.rho_yy * self.Pyy
+
+        # Combined Kalman gain for -- Localized state -- Global parameter
+        self.K_state = np.linalg.solve(self.Pyy_loc + self.R, self.Pxy_state_loc.T).T
+        self.K_param = np.linalg.solve(self.Pyy + self.R, self.Pxy_param.T).T
+        self.kalman_gain = np.vstack([self.K_param, self.K_state])
 
         # Perturbed observations
         noise = self.rng.multivariate_normal(np.zeros(len(y)), self.R, size=self.ensemble_size).T
         noise -= noise.mean(axis=1, keepdims=True)
 
-        # Analysis
+        # Joint analysis
         self.innovation = y[:, None] + noise - Y
+
+        # Analysis
         Xa = X + self.kalman_gain @ self.innovation
 
         # Return again, where ens members are given by columns

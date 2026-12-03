@@ -17,6 +17,7 @@ class AssimilationState:
     Xa: np.ndarray
     X_true: np.ndarray
     kalman_gain: np.ndarray
+    enkf: EnsembleKalmanFilter
 
 @dataclass
 class ObservationState:
@@ -26,6 +27,15 @@ class ObservationState:
     ds_obs: xr.Dataset
 
 @dataclass
+class ParameterState:
+    ug_true: np.ndarray
+    ug_prior: np.ndarray
+    ug_posterior: np.ndarray
+    K_true: np.ndarray
+    K_prior: np.ndarray
+    K_posterior: np.ndarray
+
+@dataclass
 class ExpState:
     ds_true: xr.Dataset
     ds_ctrl: xr.Dataset
@@ -33,6 +43,7 @@ class ExpState:
     rmse_dict: dict
     assim_state: AssimilationState | Sequence[AssimilationState]
     obs_state: ObservationState | Sequence[ObservationState]
+    parameter_state: ParameterState
 
 
 
@@ -45,8 +56,43 @@ class EkmanRun:
         # --- short-hands
         self.obs_std = sim_config.observations["obs_error"]
         self.obs_vars = sim_config.observations["obs_vars"]
-        self.state_vars = sim_config.data_assimilation["state_vars"]
+        self.num_obs_state = len(self.obs_vars)
+
         self.perturb_vars = sim_config.ensemble["perturb_vars"]
+        self.state_vars = sim_config.data_assimilation["state_vars"]
+        self.localization_distance = sim_config.data_assimilation["localization_distance"]
+
+        # --- Observation Hieghts
+        self.obs_heights = self.sim_config.observations["z_obs"]
+        self.z = np.linspace(0, self.ekman_config.lz, self.ekman_config.nz + 1)
+        self.obs_indices = np.array([np.abs(self.z - h).argmin() for h in self.obs_heights])
+        if len(np.unique(self.obs_indices)) != len(self.obs_indices):
+            raise ValueError("Multiple observation heights map to the same grid index.")
+
+        # --- Num states and Num Parametes
+        self.num_states = 0
+        self.state_order = []
+        for state in ["u","v"]:
+            if state in self.state_vars:
+                self.num_states += 1
+                self.state_order.append(state)
+
+        self.num_params = 0
+        self.param_order = []
+        for param in ["ug","K"]:
+            if param in self.state_vars:
+                self.num_params += 1
+                self.param_order.append(param)
+
+        # --- Perform checks to 
+        self._checks()
+
+    def _checks(self):
+        """ Run Checks that verify everything is passed in necessary format """
+        if "ug" in self.state_vars and self.state_vars.index("ug") != 0:
+            raise ValueError("'ug' must be the first element.")
+        if "K" in self.state_vars and self.state_vars.index("K") != 1:
+            raise ValueError("'K' must be the second element.")
 
 
     def perturb_ug_K(self):
@@ -87,25 +133,14 @@ class EkmanRun:
     def get_synthetic_obs(
         self, 
         sim_truth, 
-        obs_heights: Sequence|None = None
         ) -> ObservationState:
-        
-        # --- At what heights are they observed
-        if obs_heights is None:
-            obs_heights = self.sim_config.observations["z_obs"]
-        
-        # Map  heights to model grid
-        z = np.asarray(sim_truth.z)
-        obs_indices = np.array([np.abs(z - h).argmin() for h in obs_heights])
-        if len(np.unique(obs_indices)) != len(obs_indices):
-            raise ValueError("Multiple observation heights map to the same grid index.")
-
+                
         # --- Get Observation matrix 
         obs_operator =  ObservationOperator(
             obs_states=np.array([0, 1]),  # u and v
-            obs_indices=obs_indices,
+            obs_indices=self.obs_indices,
             state_dim=self.ekman_config.state_dim,
-            num_states=self.ekman_config.num_states,
+            num_states=self.num_obs_state,
             obs_std=self.obs_std,
         )
         H = obs_operator.obs_matrix
@@ -113,17 +148,19 @@ class EkmanRun:
         y_obs = obs_operator.synthetic_obs(y_true, self.obs_std)
         
         # Unstack observations into an xarray Dataset
-        values = np.asarray(y_obs).reshape(len(self.obs_vars), len(obs_indices))
+        values = np.asarray(y_obs).reshape(len(self.obs_vars), len(self.obs_indices))
 
         ds_obs = xr.Dataset(
             {var: ("zi", values[i]) for i, var in enumerate(self.obs_vars)},
             coords={
-                "zi": obs_indices,
-                "z": ("zi", z[obs_indices]),
+                "zi": self.obs_indices,
+                "z": ("zi", self.z[self.obs_indices]),
+                "time": self.sim_config.data_assimilation["t0_assim"]
             },
         )
         ds_obs["z"].attrs["units"] = "m"
         ds_obs["zi"].attrs["units"] = "column_index"
+        ds_obs["time"].attrs["units"] = "seconds after t_0"
 
         return ObservationState(
             H=H,
@@ -159,15 +196,20 @@ class EkmanRun:
         Xb = sim_prior.state_vector(self.state_vars)
         Yb = sim_prior.state_vector(self.obs_vars) @ H.T
 
-        # --- 3) Define ObsError CovMatrix
+        # --- 3) Define ObsError CovMatrix and obs-postions for all obs-variables (assume that we have same obs for u and v)
         R = self.obs_std**2 * np.eye(len(y_obs))
+        obs_positions = np.tile(self.obs_indices, self.num_obs_state)
+
 
         # --- 4) Perform analysis
         enkf = EnsembleKalmanFilter(
             ensemble_size = Xb.shape[0],
             R=R,
             state_dim=self.ekman_config.state_dim,
-            num_states=self.ekman_config.num_states,
+            num_states=self.num_states,
+            num_params=self.num_params,
+            localization_distance=self.localization_distance,
+            obs_positions=obs_positions,
             )
         Xa = enkf.analysis_step(Xb, Yb, y_obs)
         Xa = self.postprocess_K(Xa, Xb)
@@ -175,11 +217,29 @@ class EkmanRun:
         # --- 5) Update Ensemble State of Ekman Model ensemble
         sim_prior.set_state_vector(Xa, self.state_vars)
 
+
+        # --- 6) Update parameter state
+        ug_post = Xa[:,0] if "ug" in self.state_vars else None
+        K_post = Xa[:,1] if "K" in self.state_vars else None
+        
+        self.parameter_state = ParameterState(
+            ug_true=sim_truth.state_vector("ug"),
+            ug_prior=self.ug_ens,
+            ug_posterior=ug_post,
+            K_true=sim_truth.state_vector("K"),
+            K_prior =self.K_ens,
+            K_posterior=K_post,
+        )
+
+
+
+
         return AssimilationState(
             Xb=Xb,
             Xa=Xa,
             kalman_gain=enkf.kalman_gain,
             X_true=sim_truth.state_vector(self.state_vars),
+            enkf=enkf
         )
 
 
@@ -244,4 +304,5 @@ class EkmanRun:
             rmse_dict=rmse_dict,
             assim_state=assim_state,
             obs_state=obs_state,
+            parameter_state=self.parameter_state,
         )

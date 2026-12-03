@@ -16,7 +16,6 @@ class EkmanConfig:
     lz: float = 500.0
     fcor: float = 1e-4
     dt_max: float = 5.0
-    num_states = 2                      # two states because we have u and v winds
     spinup_seconds: float = 72 * 3600
     output_interval: float = 60.0
     
@@ -67,7 +66,7 @@ class EnsembleCreator:
         self.K_ens_distri = K_ens_distri
         if K_ens_distri == "uniform":
             sigma_K = sim_config.ensemble["spread_K"]
-            self.low_K  = max(0.1, self.K_sim - sigma_K) 
+            self.low_K  = max(0.01, self.K_sim - sigma_K) 
             self.high_K = self.K_sim + sigma_K
         else:
             raise ValueError(f"Not implemented parameter ensemble of K with distribution: {K_ens_distri}")
@@ -138,10 +137,12 @@ class EkmanEns:
         self.z = np.linspace(0, self.config.lz, self.config.nz + 1)
         self.dz = self.config.lz / self.config.nz
 
-        # Scalar inputs make one member; arrays define member-specific parameters.
-        self.ug, self.vg, self.K = [a.copy() for a in np.broadcast_arrays(
-            *[np.atleast_1d(np.asarray(x, dtype=float)) for x in (ug, vg, K)]
-        )]
+        # Make parameters 1d, s.t. we can they can be assinged to each ensemble member
+        self.ug, self.vg, self.K = [
+            a.copy() for a in np.broadcast_arrays(
+                *[np.array(x, dtype=float, ndmin=1) for x in (ug, vg, K)]
+            )
+        ]
 
         self.n_members = len(self.K)
         self.is_ensemble = self.n_members > 1
@@ -167,12 +168,33 @@ class EkmanEns:
 
     def step(self, dt=None):
         """Forward Euler; both tendencies use the old wind fields."""
+
         dt = self.dt if dt is None else dt
-        Kdz = self.K[:, None] / self.dz**2
-        du = Kdz * (self.u[:, 2:] - 2*self.u[:, 1:-1] + self.u[:, :-2]) \
-             + self.config.fcor * (self.v[:, 1:-1] - self.vg[:, None])
-        dv = Kdz * (self.v[:, 2:] - 2*self.v[:, 1:-1] + self.v[:, :-2]) \
-             - self.config.fcor * (self.u[:, 1:-1] - self.ug[:, None])
+
+        # Determine eddy-diffusivity        
+        Km = self.K[:, None]
+
+        # Laplacian of wind (diffusion term)
+        d2udz2 = 1 / self.dz**2 * (self.u[:, 2:] - 2*self.u[:, 1:-1] + self.u[:, :-2])
+        d2vdz2 = 1 / self.dz**2 * (self.v[:, 2:] - 2*self.v[:, 1:-1] + self.v[:, :-2])
+
+        # Ageostrophic Corilois force: f(v-v_g) and f(u-u_g)
+        def ageo(wind, gwind): 
+            return self.config.fcor * (wind[:, 1:-1] - gwind[:, None])
+        ageo_v = self.config.fcor * (self.v[:, 1:-1] - self.vg[:, None])
+        ageo_u = self.config.fcor * (self.u[:, 1:-1] - self.ug[:, None])
+        # Tendencies: du / dt = f(v-v_g) + K d2u/dz2    &&      dv / dt = -f(u-u_g) + K d2v/dz2
+        du = Km * d2udz2 + ageo(v, vg) 
+        dv = Km * d2vdz2 - ageo(u, ug) 
+
+        # --- OLD METHOD
+        # # Evaluate K
+        # Kdz = self.K[:, None] / self.dz**2
+        # du = Kdz * (self.u[:, 2:] - 2*self.u[:, 1:-1] + self.u[:, :-2]) \
+        #      + self.config.fcor * (self.v[:, 1:-1] - self.vg[:, None])
+        # dv = Kdz * (self.v[:, 2:] - 2*self.v[:, 1:-1] + self.v[:, :-2]) \
+        #      - self.config.fcor * (self.u[:, 1:-1] - self.ug[:, None])
+
         self.u[:, 1:-1] += dt * du
         self.v[:, 1:-1] += dt * dv
         self.time += dt
@@ -249,7 +271,6 @@ class EkmanEns:
         self._record()
         return self
 
-    update_step = update  # Compatibility with the earlier EkmanEns API.
 
     def state_vector(self, variables=("u", "v", "ug", "vg", "K")):
         """(N, D) matrix for the EnKF; u and v exclude fixed boundary levels."""
@@ -300,7 +321,8 @@ class EkmanEns:
              "v_g": (("ensemble", "time"), np.stack([h[4] for h in self.history], axis=1)),
              "K": (("ensemble", "time"), np.stack([h[5] for h in self.history], axis=1))},
             coords={"ensemble": np.arange(1, self.n_members+1),
-                    "time": [h[0] for h in self.history], "z": self.z},
+                    "time": [h[0] for h in self.history], 
+                    "z": self.z},
         )
 
         if ds.ensemble.size==1:

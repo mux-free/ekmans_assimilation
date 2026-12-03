@@ -6,7 +6,9 @@ dist/
 wheels/
 *.egg-info
 
+# Ignore data and output
 data/
+figures/
 
 # Virtual environments
 .venv

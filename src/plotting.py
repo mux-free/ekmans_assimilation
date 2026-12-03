@@ -12,12 +12,13 @@ def plot_rmse(rmse_dict, ax=None, figsize=(8, 4)):
 
     for label, da in rmse_dict.items():
         color = ax._get_lines.get_next_color()
+        color = "k" if (label.lower()=="control" or label.lower()=="ctrl") else "tab:orange"
 
         if "ensemble" in da.dims:
-            ax.plot(da.time, da.T, color=color, lw=0.7, alpha=0.25)
-            ax.plot([], [], color=color, lw=2, label=label)
+            ax.plot(da.time, da.T, color="k", lw=0.5, alpha=0.25)
+            ax.plot([], [], color=color, lw=2)
         else:
-            ax.plot(da.time, da, color=color, lw=2, label=label)
+            ax.plot(da.time, da, color=color, lw=3, label=label)
 
     ax.set(xlabel="Time [s]", ylabel="RMSE")
     ax.grid(alpha=0.25)
@@ -31,7 +32,7 @@ def plot_rmse(rmse_dict, ax=None, figsize=(8, 4)):
     return ax
 
 
-def plot_timeseries(da, da_true, da_ctrl, zlev="avg", var="u",
+def plot_timeseries(da, da_true, da_ctrl, show_var, zlev="avg",
                     ax=None, figsize=(8, 4)):
     if ax is None:
         _, ax = plt.subplots(figsize=figsize)
@@ -41,34 +42,84 @@ def plot_timeseries(da, da_true, da_ctrl, zlev="avg", var="u",
         da = da.mean(dim="z")
         da_true = da_true.mean(dim="z")
         da_ctrl = da_ctrl.mean(dim="z")
-        ylabel = f"{var}_avg [m/s]"
+        ylabel = f"{show_var}_avg [m/s]"
     elif isinstance(zlev, (int, float)):
         da = da.sel(z=zlev)
         da_true = da_true.sel(z=zlev)
         da_ctrl = da_ctrl.sel(z=zlev)
-        ylabel = f"{var}(z={da.z.item():.0f}m) [m/s]"
+        ylabel = f"{show_var}(z={da.z.item():.0f}m) [m/s]"
 
     # Select variable if inputs are Datasets
     if isinstance(da, xr.Dataset):
-        da = da[var]
-        da_true = da_true[var]
-        da_ctrl = da_ctrl[var]
+        da = da[show_var]
+        da_true = da_true[show_var]
+        da_ctrl = da_ctrl[show_var]
 
     # Ensemble members
-    ax.plot(da.time, da.T, c="k", lw=0.5, alpha=0.5)
+    ax.plot(da.time, da.T, c="k", lw=0.5, alpha=0.25)
     ax.plot([], [], c="k", lw=0.5, alpha=0.5, label="EnsMember")
 
     # Ensemble mean, truth, and control
     ax.plot(da.time, da.mean("ensemble"), c="tab:orange",
-            lw=2, label="EnsMean")
+            lw=3, label="EnsMean")
     ax.plot(da_true.time, da_true, c="tab:green",
-            lw=2, label="Truth")
+            lw=3, label="Truth")
     ax.plot(da_ctrl.time, da_ctrl.mean("ensemble"), c="k",
             lw=2, ls="--", label="Ctrl")
 
     ax.set(xlabel="Time [s]", ylabel=ylabel)
     ax.grid(alpha=0.25)
     ax.legend()
+
+    return ax
+
+
+def plot_parameter_estimation(
+    truth: float,
+    prior: np.ndarray,
+    post: np.ndarray | None,
+    name: str,
+    unit: str | None = None,
+    ax= None
+):
+    """Plot prior and posterior parameter ensembles against the true value."""
+
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(3.2, 4), layout="constrained")
+    else:
+        fig = ax.get_figure()
+
+    rng = np.random.default_rng(42)
+    truth = np.asarray(truth).item()
+
+    ensembles = [(prior, "#4477AA", "Prior")]
+    if post is not None:
+        ensembles.append((post, "#CC6633", "Posterior"))
+
+    labels = []
+    for i, (x, color, label) in enumerate(ensembles):
+
+        x = np.asarray(x).ravel()
+        jitter = rng.uniform(-0.05, 0.05, x.size) #np.zeros(x.size)
+
+        ax.scatter(i + jitter, x, s=18, c=color, alpha=0.30,
+                   edgecolors="none", zorder=2)
+        ax.scatter(i, x.mean(), s=95, c=color,
+                   edgecolors="white", linewidths=1.2, zorder=3)
+
+        labels.append(f"{label}\nMean: {x.mean():.3g}")
+
+    ax.axhline(truth, color="0.15", ls="--", lw=1.4,
+               label=f"Truth: {truth:.3g}", zorder=1)
+
+    ax.set(title=name, ylabel=unit, xlim=(-0.45, len(ensembles) - 0.55))
+    ax.set_xticks(range(len(ensembles)), labels)
+    ax.tick_params(axis="both", labelsize=9, length=0)
+    ax.spines[["top", "right", "bottom"]].set_visible(False)
+    ax.grid(axis="y", color="0.92", lw=0.8)
+    ax.set_axisbelow(True)
+    ax.margins(y=0.12)
+    ax.legend(frameon=False, fontsize=9, loc="best")
 
     return ax
 
@@ -269,3 +320,82 @@ def animate_ekman(
 
     plt.close(fig)
     return ani
+
+
+
+
+def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
+    o = ekman_output
+
+    # ====================================================================================================
+    # --- Plot time-series of error and wind
+
+    # --- Time series and parameter estimation
+    fig, ax = plt.subplots(
+        nrows=2, ncols=2, figsize=(12.5, 7),
+        gridspec_kw={"width_ratios": [5, 1]},
+        layout="constrained",
+    )
+
+    # Left column: time series
+    plot_rmse(o.rmse_dict, ax=ax[0, 0])
+    plot_timeseries(
+        da=o.ds_assim[show_var], 
+        da_true=o.ds_true[show_var], 
+        da_ctrl=o.ds_ctrl[show_var], 
+        show_var=show_var, zlev="mean", ax=ax[1, 0])
+
+    # Right column: parameter estimation
+    p = o.parameter_state
+
+    plot_parameter_estimation(
+        p.ug_true, p.ug_prior, p.ug_posterior,
+        "Geostrophic wind", r"$u_g$ (m s$^{-1}$)",
+        ax=ax[0, 1],
+    )
+
+    plot_parameter_estimation(
+        p.K_true, p.K_prior, p.K_posterior,
+        "Eddy diffusivity", r"$K$ (m$^2$ s$^{-1}$)",
+        ax=ax[1, 1],
+    )
+
+    # --- plot Kalman gain
+    if show_kalman_gain:
+        state_idx = 2
+
+        K = o.assim_state.kalman_gain
+        maxval = max(np.abs(np.min(K[:state_idx,:])), np.max(K[:state_idx,:]))
+        plt.matshow(K[:state_idx,:], cmap="RdBu", vmin=-maxval, vmax=maxval)
+        plt.colorbar()
+        plt.title("Kalman Gain")
+        plt.xlabel("Obs-Height [m]")
+        plt.ylabel("State Variable")
+
+        plt.show()
+
+    # ---- Annimation
+    data = {
+        "Members": o.ds_assim[show_var],
+        "EnsMean": o.ds_assim[show_var].mean(dim="ensemble"),
+        "Ctrl EnsMean": o.ds_ctrl[show_var].mean(dim="ensemble"),
+        "Truth": o.ds_true[show_var],
+    }
+
+    styles={
+        "Members": {"color": "k"},
+        "EnsMean": {"color": "tab:orange"},
+        "Ctrl EnsMean": { "color": "black", "ls": "--", "lw": 2.5},
+        "Truth": {"color": "tab:green", "lw": 3},
+    }
+    ds_obs = o.obs_state.ds_obs
+    ani = animate_ekman(
+        data,
+        observations=(ds_obs[show_var], ds_obs.z.values),
+        obs_time=ds_obs.time.item(),
+        step=30,
+        styles=styles,
+        # suptitle=suptitle+f"   (N={ens.n_members})"
+    )
+    return ani
+
