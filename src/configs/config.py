@@ -21,8 +21,11 @@ class EkmanConfig:
                 raise ValueError("Both dz and nz were set to None, specify at least one!")
             self.domain["dz"] = self.domain["lz"] / self.domain["nz"]
         else:
-            self.domain["nz"] = self.domain["lz"] / self.domain["dz"]
-        
+            ratio = self.domain["lz"] / self.domain["dz"]
+            if not np.isclose(ratio, round(ratio)):
+                raise ValueError("lz must be divisible by dz")
+            self.domain["nz"] = int(round(ratio))
+
         self.state_dim = self.domain["nz"] + 1
     
     @classmethod

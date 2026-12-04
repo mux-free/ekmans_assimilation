@@ -35,7 +35,10 @@ class EkmanEns:
         self.lz = config.domain["lz"]
         self.nz = config.domain["nz"]
         self.dz = config.domain["dz"]
-        self.z = np.linspace(0, self.lz, self.nz + 1)
+        
+        self.zh = np.linspace(0, self.lz, self.nz + 1)
+        self.z = 0.5 * (self.zh[:-1] + self.zh[1:])
+        # self.z = np.linspace(0, self.lz, self.nz + 1)
 
 
         # --- Handle timing
@@ -66,7 +69,7 @@ class EkmanEns:
         self.u = self.ug[:, None] * self.z[None, :] / self.lz
         self.v = np.broadcast_to(self.vg[:, None], self.u.shape).copy()
         self.time = 0.0
-        # self._boundaries()
+        self._boundaries()
         self.history = [self._snapshot()]
 
         # --- Checks
@@ -89,32 +92,32 @@ class EkmanEns:
                 self.dt_max,
             )
 
-        # Current surface drag and K-profile.
-        M1 = np.hypot(self.u[:, 1], self.v[:, 1])
-        CD = (self.kappa / np.log(self.z[1] / self.z0))**2
+        # Surface drag and friction velocity
+        M1 = np.hypot(self.u[:, 0], self.v[:, 0])
+        CD = (self.kappa / np.log(self.z[0] / self.z0))**2
         ustar = np.sqrt(CD) * M1
 
-        zh = 0.5 * (self.z[1:-1] + self.z[2:])
-        Km = (
-            self.kappa * ustar[:, None]
-            * zh * (1 - zh / self.lz)**2
-        )
+        # Interior flux levels
+        zh = self.zh[1:-1]
+        # Eddy viscosity at interior interfaces
+        Km = self.kappa * ustar[:, None]* zh * (1 - zh / self.lz)**2
 
-        thickness = np.full(self.nz, self.dz, dtype=float)
-        thickness[0] *= 1.5
-        thickness[-1] *= 0.5
-
-        # Sum of diffusion and surface-drag loss rates in each cell.
+        # Diffusive loss rates in each control volume
         rate = np.zeros((self.n_members, self.nz))
-        rate[:, :-1] += Km / self.dz / thickness[:-1]
-        rate[:, 1:] += Km / self.dz / thickness[1:]
-        rate[:, 0] += CD * M1 / thickness[0]
+
+        rate[:, :-1] += Km / self.dz**2
+        rate[:, 1:]  += Km / self.dz**2
+
+        # Nonlinear surface drag contribution
+        rate[:, 0] += 2 * CD * M1 / self.dz
 
         max_rate = rate.max()
+
         return (
             min(self.dt_max, 0.8 / max_rate)
             if max_rate > 0 else self.dt_max
         )
+        
 
     def _boundaries(self):
         self.u[:, 0], self.v[:, 0] = 0.0, 0.0
@@ -136,35 +139,37 @@ class EkmanEns:
 
         # --- Calculate analytical Km-profile --- Km = ustar * kappa * F(z/h)
         # define zh (between grid-points) --> Interior flux locations: 7.5, 12.5, ..., 497.5m
-        zh = 0.5 * (self.z[1:-1] + self.z[2:])
-        eta = zh / self.lz
-        Km = self.kappa * ustar[:, None] * zh * (1 - eta)**2
+        
+        #OLD
+        # zh = 0.5 * (self.z[1:-1] + self.z[2:])
+
+        eta = self.zh / self.lz
+        Km = self.kappa * ustar[:, None] * self.zh * (1 - eta)**2
 
         # --- Calculate momentum fluxes
         uw = np.zeros((u.shape[0], n + 1))
         vw = np.zeros_like(uw) 
+        
         uw[..., 1:-1] = -Km * np.diff(u, axis=-1) / self.dz  # Km_{i+1/2} * (u_{i+1}-u_{i}) / dz
         vw[..., 1:-1] = -Km * np.diff(v, axis=-1) / self.dz   # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
+        
         # Momentum fluxes at ground (z=0)
         uw[..., 0] = -CD * M1 * u[:, 0]
         vw[..., 0] = -CD * M1 * v[:, 0]
         # Momentum fluxes at top are 0!
 
-        # Control-volume thicknesses for the retained wind heights.
-        thickness = np.full(n, self.dz, dtype=float)
-        thickness[0] = 1.5 * self.dz   # Ground to first interior flux
-        thickness[-1] = 0.5 * self.dz  # Last interior flux to model top
 
-        du =  self.fcor * (v - self.vg[:, None]) - np.diff(uw, axis=-1) / thickness
-        dv = -self.fcor * (u - self.ug[:, None]) - np.diff(vw, axis=-1) / thickness
+        du =  self.fcor * (v - self.vg[:, None]) - np.diff(uw, axis=-1) / self.dz
+        dv = -self.fcor * (u - self.ug[:, None]) - np.diff(vw, axis=-1) / self.dz
         
         # --- Update field (except z0)
         self.u[..., 1:] += dt * du
         self.v[..., 1:] += dt * dv
 
-        # self.u[..., -1] = self.ug
-        # self.v[..., -1] = self.vg
+        self.u[..., -1] = self.ug
+        self.v[..., -1] = self.vg
     
+
         self.time += dt
         
 
@@ -262,7 +267,7 @@ class EkmanEns:
         if a.ndim == 1 and a.size in (len(self.z), len(self.z)-2):
             a = a[None, :]
         if a.ndim and a.shape[-1] == len(self.z):
-            a = a[..., 1:-1]  # Boundary levels are prescribed, not estimated.
+            a = a[..., 1:]  # Boundary levels are prescribed, not estimated.
         return np.broadcast_to(a, (self.n_members, len(self.z)-2))
 
     def update(self, u=None, v=None, ug=None, vg=None, K=None, du=None, dv=None):
@@ -270,18 +275,18 @@ class EkmanEns:
         if K is not None and np.any(self._parameter(K) <= 0):
             raise ValueError("K must be positive")
         if u is not None:
-            self.u[:, 1:-1] = self._profile(u)
+            self.u[:, 1:] = self._profile(u)
         if v is not None:
-            self.v[:, 1:-1] = self._profile(v)
+            self.v[:, 1:] = self._profile(v)
         if du is not None:
-            self.u[:, 1:-1] += self._profile(du)
+            self.u[:, 1:] += self._profile(du)
         if dv is not None:
-            self.v[:, 1:-1] += self._profile(dv)
+            self.v[:, 1:] += self._profile(dv)
         for name, value in (("ug", ug), ("vg", vg), ("K", K)):
             if value is not None:
                 setattr(self, name, self._parameter(value))
         
-        # self._boundaries()
+        self._boundaries()
         self._record()
         return self
 
