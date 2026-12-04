@@ -30,6 +30,7 @@ class EkmanEns:
         self.config = config
         self.random_seed = random_seed
     
+
         # --- Handle vertical coordinate-system
         self.lz = config.domain["lz"]
         self.nz = config.domain["nz"]
@@ -44,6 +45,7 @@ class EkmanEns:
         self.dt_write = config.timing["output_interval"]
 
         # --- Handle forcing
+        self.scheme = config.parameters["scheme"]
         self.fcor = config.parameters["fcor"]
         self.kappa = config.parameters["kappa"]
         # Make parameters 1d, s.t. we can they can be assinged to each ensemble member
@@ -52,6 +54,7 @@ class EkmanEns:
                 *[np.array(x, dtype=float, ndmin=1) for x in (ug, vg, K)]
             )
         ]
+
 
         self.n_members = len(self.K)
         self.is_ensemble = self.n_members > 1
@@ -65,6 +68,14 @@ class EkmanEns:
         self._boundaries()
         self.history = [self._snapshot()]
 
+        # --- Checks
+        if self.scheme not in ["local", "non_local"]:
+            raise ValueError(
+                "Scheme parameter in yaml not recongnised!\n"
+                f"Must either be local or non_local, but {self.scheme} was provided")
+    
+
+    
     @property
     def dt(self):
         """ One stable step for every member, based on the largest K """
@@ -75,25 +86,53 @@ class EkmanEns:
         self.u[:, -1], self.v[:, -1] = self.ug, self.vg
 
 
-    def non_local_step(self, u, v, dt):
-        h = self.lz
-        z0 = self.z0
-        ug = self.ug
-        vg = self.ug
-        fcor = self.fcor
-        kappa = self.kappa
+    def step_K_nonlocal(self, dt: float):
+        """ Time-step for u and v using non-local diffusion scheme"""
+        
+        ### --- Short-hands
+        # Index 0 is unused; winds at indices 1,...,Lz are prognostic.
+        u = self.u[:, 1:]
+        v = self.v[:, 1:]
+        n = u.shape[-1] # number of model-levels except surface wind-speed
 
+        # --- Surface propertie
+        # Neutral surface Drag
+        M1 = np.hypot(u[...,0], v[...,0])
+        CD = (self.kappa / np.log(self.z[1] / self.z0))**2
+        ustar = np.sqrt(CD) * M1
 
+        # --- Calculate analytical Km-profile --- Km = ustar * kappa * F(z/h)
+        # define zh (between grid-points) --> Interior flux locations: 7.5, 12.5, ..., 497.5m
+        zh = 0.5 * (self.z[1:-1] + self.z[2:])
+        eta = zh / self.lz
+        Km = self.kappa * ustar[:, None] * zh * (1 - eta)**2
 
+        # --- Calculate momentum fluxes
+        uw = np.zeros((u.shape[0], n + 1))
+        vw = np.zeros_like(uw) 
+        
+        uw[..., 1:-1] = -Km * np.diff(u, axis=-1) / self.dz  # Km_{i+1/2} * (u_{i+1}-u_{i}) / dz
+        vw[..., 1:-1] = -Km * np.diff(v, axis=-1) / self.dz   # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
 
+        # Momentum fluxes at ground (z=0)
+        uw[..., 0] = -CD * M1 * u[:, 0]
+        vw[..., 0] = -CD * M1 * v[:, 0]
+        # Momentum fluxes at top are 0!
 
-        self.u[:, 1:-1] += dt * du
-        self.v[:, 1:-1] += dt * dv
-        # --- Update timestep
+        # Control-volume thicknesses for the retained wind heights.
+        thickness = np.full(n, self.dz, dtype=float)
+        thickness[0] = 1.5 * self.dz   # Ground to first interior flux
+        thickness[-1] = 0.5 * self.dz  # Last interior flux to model top
+
+        du =  self.fcor * (v - self.vg[:, None]) - np.diff(uw, axis=-1) / thickness
+        dv = -self.fcor * (u - self.ug[:, None]) - np.diff(vw, axis=-1) / thickness
+
+        self.u[:, 1:] += dt * du
+        self.v[:, 1:] += dt * dv
         self.time += dt
 
 
-    def step(self, dt=None):
+    def step_K_local(self, dt=None):
         """ Forward Euler; both tendencies use the old wind fields """
         dt = self.dt if dt is None else dt
 
@@ -130,9 +169,21 @@ class EkmanEns:
         else:
             self.history.append(state)
 
+
+
     def _integrate(self, until, record):
+     
+        ## --- Select integration scheme
+        advance = (
+            self.step_K_nonlocal
+            if self.scheme == "non_local"
+            else self.step_K_local
+        )
+        
         if until < self.time - 1e-9:
             raise ValueError("Cannot integrate backwards")
+        
+        # --- Integrate Model until desired stopping time
         while self.time < until - 1e-9:
             if record:
                 interval = self.dt_write
@@ -140,12 +191,16 @@ class EkmanEns:
                 target = min(until, next_output)
             else:
                 target = until
-            self.step(min(self.dt, target - self.time))
+        
+            advance(min(self.dt, target - self.time))
+            
+            # -- Record data at given time-steps
             if abs(self.time - target) < 1e-9:
                 self.time = float(target)
                 if record:
                     self._record()
 
+    
     def spin_up(self):
         """ Independently spin up all members, then reset the clock to t0=0 """
         if self.time != 0:
@@ -187,6 +242,7 @@ class EkmanEns:
         for name, value in (("ug", ug), ("vg", vg), ("K", K)):
             if value is not None:
                 setattr(self, name, self._parameter(value))
+        
         self._boundaries()
         self._record()
         return self

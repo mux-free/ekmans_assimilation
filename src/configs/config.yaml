@@ -4,12 +4,14 @@ timing:
     dt_max: 5
     output_interval: 60.0 
 
+
 domain:
     lz: 500     # BL-height in meters
     dz: null    # vertical resolution   <-->    If dz is favoured over nz if both specified
     nz: 100     # nr grid-points        <-->    Ignored / overriden if dz is specified
 
 parameters:
+    scheme: non_local # local
     fcor: 1.0e-4
     kappa: 0.4
     # -----------------
