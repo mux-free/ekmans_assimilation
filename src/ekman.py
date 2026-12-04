@@ -44,10 +44,11 @@ class EkmanEns:
         self.t_tot = config.timing["total_run_time"]
         self.dt_write = config.timing["output_interval"]
 
-        # --- Handle forcing
+        # --- Handle parameters
         self.scheme = config.parameters["scheme"]
         self.fcor = config.parameters["fcor"]
         self.kappa = config.parameters["kappa"]
+        self.z0 = config.parameters["z0"]
         # Make parameters 1d, s.t. we can they can be assinged to each ensemble member
         self.ug, self.vg, self.K = [
             a.copy() for a in np.broadcast_arrays(
@@ -75,24 +76,56 @@ class EkmanEns:
                 f"Must either be local or non_local, but {self.scheme} was provided")
     
 
-    
+
+    # @property
+    # def dt(self):
+    #     """ One stable step for every member, based on the largest K """
+    #     return min(0.45 * self.dz**2 / self.K.max(), self.dt_max)
     @property
     def dt(self):
-        """ One stable step for every member, based on the largest K """
-        return min(0.45 * self.dz**2 / self.K.max(), self.dt_max)
+        if self.scheme == "local":
+            return min(
+                0.45 * self.dz**2 / self.K.max(),
+                self.dt_max,
+            )
+
+        # Current surface drag and K-profile.
+        M1 = np.hypot(self.u[:, 1], self.v[:, 1])
+        CD = (self.kappa / np.log(self.z[1] / self.z0))**2
+        ustar = np.sqrt(CD) * M1
+
+        zh = 0.5 * (self.z[1:-1] + self.z[2:])
+        Km = (
+            self.kappa * ustar[:, None]
+            * zh * (1 - zh / self.lz)**2
+        )
+
+        thickness = np.full(self.nz, self.dz, dtype=float)
+        thickness[0] *= 1.5
+        thickness[-1] *= 0.5
+
+        # Sum of diffusion and surface-drag loss rates in each cell.
+        rate = np.zeros((self.n_members, self.nz))
+        rate[:, :-1] += Km / self.dz / thickness[:-1]
+        rate[:, 1:] += Km / self.dz / thickness[1:]
+        rate[:, 0] += CD * M1 / thickness[0]
+
+        max_rate = rate.max()
+        return (
+            min(self.dt_max, 0.8 / max_rate)
+            if max_rate > 0 else self.dt_max
+        )
 
     def _boundaries(self):
         self.u[:, 0], self.v[:, 0] = 0.0, 0.0
         self.u[:, -1], self.v[:, -1] = self.ug, self.vg
 
-
     def step_K_nonlocal(self, dt: float):
         """ Time-step for u and v using non-local diffusion scheme"""
-        
         ### --- Short-hands
         # Index 0 is unused; winds at indices 1,...,Lz are prognostic.
-        u = self.u[:, 1:]
-        v = self.v[:, 1:]
+        u = self.u[..., 1:]
+        v = self.v[..., 1:]
         n = u.shape[-1] # number of model-levels except surface wind-speed
 
         # --- Surface propertie
@@ -110,10 +143,8 @@ class EkmanEns:
         # --- Calculate momentum fluxes
         uw = np.zeros((u.shape[0], n + 1))
         vw = np.zeros_like(uw) 
-        
         uw[..., 1:-1] = -Km * np.diff(u, axis=-1) / self.dz  # Km_{i+1/2} * (u_{i+1}-u_{i}) / dz
         vw[..., 1:-1] = -Km * np.diff(v, axis=-1) / self.dz   # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
-
         # Momentum fluxes at ground (z=0)
         uw[..., 0] = -CD * M1 * u[:, 0]
         vw[..., 0] = -CD * M1 * v[:, 0]
@@ -126,16 +157,30 @@ class EkmanEns:
 
         du =  self.fcor * (v - self.vg[:, None]) - np.diff(uw, axis=-1) / thickness
         dv = -self.fcor * (u - self.ug[:, None]) - np.diff(vw, axis=-1) / thickness
-
+        
+        # --- Update field (except z0)
         self.u[:, 1:] += dt * du
         self.v[:, 1:] += dt * dv
         self.time += dt
+        
+    def get_CD_Km(self):
+        # Current surface drag and K-profile.
+        M1 = np.hypot(self.u[:, 1], self.v[:, 1])
+        CD = (self.kappa / np.log(self.z[1] / self.z0))**2
+        ustar = np.sqrt(CD) * M1
+
+        zh = 0.5 * (self.z[1:-1] + self.z[2:])
+        Km = self.kappa * ustar[:, None] * zh * (1 - zh / self.lz)**2
+
+        thickness = np.full(self.nz, self.dz, dtype=float)
+        thickness[0] *= 1.5
+        thickness[-1] *= 0.5
 
 
-    def step_K_local(self, dt=None):
+
+    def step_K_local(self, dt):
         """ Forward Euler; both tendencies use the old wind fields """
-        dt = self.dt if dt is None else dt
-
+    
         # Constant eddy-diffusivity 
         Km = self.K[:, None]
 
