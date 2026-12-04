@@ -64,7 +64,20 @@ class EkmanRun:
 
         # --- Observation Hieghts
         self.obs_heights = self.config.observations["z_obs"]
-        self.z = np.linspace(0, self.config.domain["lz"], self.config.domain["nz"] + 1)
+        
+        
+        # # OLD
+        # self.z = np.linspace(0, self.config.domain["lz"], self.config.domain["nz"] + 1)
+        
+        self.zh = np.linspace(
+            0,
+            self.config.domain["lz"],
+            self.config.domain["nz"] + 1
+        )
+
+        self.z = 0.5 * (self.zh[:-1] + self.zh[1:])
+        
+        
         self.obs_indices = np.array([np.abs(self.z - h).argmin() for h in self.obs_heights])
         if len(np.unique(self.obs_indices)) != len(self.obs_indices):
             raise ValueError("Multiple observation heights map to the same grid index.")

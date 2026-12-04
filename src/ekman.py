@@ -69,7 +69,7 @@ class EkmanEns:
         self.u = self.ug[:, None] * self.z[None, :] / self.lz
         self.v = np.broadcast_to(self.vg[:, None], self.u.shape).copy()
         self.time = 0.0
-        self._boundaries()
+        # self._boundaries()
         self.history = [self._snapshot()]
 
         # --- Checks
@@ -125,49 +125,51 @@ class EkmanEns:
 
     def step_K_nonlocal(self, dt: float):
         """ Time-step for u and v using non-local diffusion scheme"""
+        
         ### --- Short-hands
-        # Index 0 is unused; winds at indices 1,...,Lz are prognostic.
-        u = self.u[..., 1:]
-        v = self.v[..., 1:]
-        n = u.shape[-1] # number of model-levels except surface wind-speed
-
+        u = self.u
+        v = self.v
+        
         # --- Surface propertie
-        # Neutral surface Drag
-        M1 = np.hypot(u[...,0], v[...,0])
-        CD = (self.kappa / np.log(self.z[1] / self.z0))**2
+        # Neutral surface drag
+        M1 = np.hypot(u[:, 0], v[:, 0])
+        CD = (self.kappa / np.log(self.z[0] / self.z0))**2
         ustar = np.sqrt(CD) * M1
 
-        # --- Calculate analytical Km-profile --- Km = ustar * kappa * F(z/h)
-        # define zh (between grid-points) --> Interior flux locations: 7.5, 12.5, ..., 497.5m
-        
-        #OLD
-        # zh = 0.5 * (self.z[1:-1] + self.z[2:])
+        # Interior flux locations
+        zh = self.zh[1:-1]
+        eta = zh / self.lz
 
-        eta = self.zh / self.lz
-        Km = self.kappa * ustar[:, None] * self.zh * (1 - eta)**2
+        # Analytical Km profile
+        Km = self.kappa * ustar[:, None] * zh * (1 - eta)**2
 
-        # --- Calculate momentum fluxes
-        uw = np.zeros((u.shape[0], n + 1))
-        vw = np.zeros_like(uw) 
+        # Momentum flux arrays, including boundary fluxes
+        uw = np.zeros((self.n_members, self.nz + 1))
+        vw = np.zeros_like(uw)
         
-        uw[..., 1:-1] = -Km * np.diff(u, axis=-1) / self.dz  # Km_{i+1/2} * (u_{i+1}-u_{i}) / dz
-        vw[..., 1:-1] = -Km * np.diff(v, axis=-1) / self.dz   # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
+
+        # Interior momentum fluxes
+        uw[:, 1:-1] = -Km * np.diff(u, axis=-1) / self.dz    # Km_{i+1/2} * (u_{i+1}-u_{i}) / dz
+        vw[:, 1:-1] = -Km * np.diff(v, axis=-1) / self.dz    # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
         
-        # Momentum fluxes at ground (z=0)
-        uw[..., 0] = -CD * M1 * u[:, 0]
-        vw[..., 0] = -CD * M1 * v[:, 0]
-        # Momentum fluxes at top are 0!
+        # Surface momentum fluxes
+        uw[:, 0] = -CD * M1 * u[:, 0]
+        vw[:, 0] = -CD * M1 * v[:, 0]
+        # Zero momentum flux at model top
+        uw[:, -1] = 0.0
+        vw[:, -1] = 0.0
+        
 
 
         du =  self.fcor * (v - self.vg[:, None]) - np.diff(uw, axis=-1) / self.dz
         dv = -self.fcor * (u - self.ug[:, None]) - np.diff(vw, axis=-1) / self.dz
         
-        # --- Update field (except z0)
-        self.u[..., 1:] += dt * du
-        self.v[..., 1:] += dt * dv
+        # --- Update all prognostic wind levels
+        self.u += dt * du
+        self.v += dt * dv
 
-        self.u[..., -1] = self.ug
-        self.v[..., -1] = self.vg
+        # self.u[..., -1] = self.ug
+        # self.v[..., -1] = self.vg
     
 
         self.time += dt
@@ -261,34 +263,74 @@ class EkmanEns:
     def _parameter(self, value):
         return np.broadcast_to(np.asarray(value, float), (self.n_members,)).copy()
 
+    # def _profile(self, value):
+    #     """Broadcast a full/interior profile to (ensemble, interior z) """
+    #     a = np.asarray(value, dtype=float)
+    #     if a.ndim == 1 and a.size in (len(self.z), len(self.z)-2):
+    #         a = a[None, :]
+    #     if a.ndim and a.shape[-1] == len(self.z):
+    #         a = a[..., 1:]  # Boundary levels are prescribed, not estimated.
+    #     return np.broadcast_to(a, (self.n_members, len(self.z)-2))
+    
     def _profile(self, value):
-        """Broadcast a full/interior profile to (ensemble, interior z) """
-        a = np.asarray(value, dtype=float)
-        if a.ndim == 1 and a.size in (len(self.z), len(self.z)-2):
-            a = a[None, :]
-        if a.ndim and a.shape[-1] == len(self.z):
-            a = a[..., 1:]  # Boundary levels are prescribed, not estimated.
-        return np.broadcast_to(a, (self.n_members, len(self.z)-2))
+        """Broadcast profile to (ensemble, nz)."""
 
-    def update(self, u=None, v=None, ug=None, vg=None, K=None, du=None, dv=None):
-        """ Replace profiles/parameters or add wind increments at current time """
+        a = np.asarray(value, dtype=float)
+
+        return np.broadcast_to(
+            a, (self.n_members, self.nz)
+        )
+
+
+    def update(
+        self, u=None, v=None,
+        ug=None, vg=None, K=None,
+        du=None, dv=None
+    ):
+        """Replace profiles/parameters or add wind increments."""
+
         if K is not None and np.any(self._parameter(K) <= 0):
             raise ValueError("K must be positive")
+
         if u is not None:
-            self.u[:, 1:] = self._profile(u)
+            self.u[:] = self._profile(u)
+
         if v is not None:
-            self.v[:, 1:] = self._profile(v)
+            self.v[:] = self._profile(v)
+
         if du is not None:
-            self.u[:, 1:] += self._profile(du)
+            self.u += self._profile(du)
+
         if dv is not None:
-            self.v[:, 1:] += self._profile(dv)
+            self.v += self._profile(dv)
+
         for name, value in (("ug", ug), ("vg", vg), ("K", K)):
             if value is not None:
                 setattr(self, name, self._parameter(value))
-        
-        self._boundaries()
+
         self._record()
+
         return self
+
+    # def update(self, u=None, v=None, ug=None, vg=None, K=None, du=None, dv=None):
+    #     """ Replace profiles/parameters or add wind increments at current time """
+    #     if K is not None and np.any(self._parameter(K) <= 0):
+    #         raise ValueError("K must be positive")
+    #     if u is not None:
+    #         self.u[:, 1:] = self._profile(u)
+    #     if v is not None:
+    #         self.v[:, 1:] = self._profile(v)
+    #     if du is not None:
+    #         self.u[:, 1:] += self._profile(du)
+    #     if dv is not None:
+    #         self.v[:, 1:] += self._profile(dv)
+    #     for name, value in (("ug", ug), ("vg", vg), ("K", K)):
+    #         if value is not None:
+    #             setattr(self, name, self._parameter(value))
+        
+    #     # self._boundaries()
+    #     self._record()
+    #     return self
 
 
     def state_vector(self, variables=("u", "v", "ug", "vg", "K")):
@@ -304,7 +346,14 @@ class EkmanEns:
         if isinstance(variables, str):
             variables = (variables,)
         X = np.asarray(X, float).reshape(self.n_members, -1)
-        sizes = [self.nz+1 if v in ("u", "v") else 1 for v in variables]
+        
+        # # OLD
+        # sizes = [self.nz+1 if v in ("u", "v") else 1 for v in variables]
+        sizes = [
+            self.nz if v in ("u", "v") else 1
+            for v in variables
+        ]
+        
         if X.shape[1] != sum(sizes):
             raise ValueError("Posterior size does not match selected variables")
         values = {}

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 import yaml
+import numpy as np
 
 @dataclass
 class EkmanConfig:
@@ -26,7 +27,9 @@ class EkmanConfig:
                 raise ValueError("lz must be divisible by dz")
             self.domain["nz"] = int(round(ratio))
 
-        self.state_dim = self.domain["nz"] + 1
+        # # OLD
+        # self.state_dim = self.domain["nz"] + 1
+        self.state_dim = self.domain["nz"]
     
     @classmethod
     def from_yaml(cls, path: str | Path):
