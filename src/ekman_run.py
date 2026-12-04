@@ -5,10 +5,11 @@ from typing import  Sequence, Union
 from pathlib import Path
 from dataclasses import dataclass
 
-from src.ekman import EkmanEns, EkmanConfig, SimConfig, EnsembleCreator, rmse
+from src.ekman import EkmanEns, rmse
+from src.create_ensemble import EnsembleCreator
 from src.enkf import EnsembleKalmanFilter
 from src.observation_operator import ObservationOperator, get_obs_matrix, get_height_indices
-
+from src.configs.config import EkmanConfig
 
 
 @dataclass
@@ -49,22 +50,21 @@ class ExpState:
 
 
 class EkmanRun:
-    def __init__(self, ekman_config: EkmanConfig, sim_config: SimConfig):
-        self.ekman_config = ekman_config
-        self.sim_config = sim_config
+    def __init__(self, config: EkmanConfig):
+        self.config = config
         
         # --- short-hands
-        self.obs_std = sim_config.observations["obs_error"]
-        self.obs_vars = sim_config.observations["obs_vars"]
+        self.obs_std = config.observations["obs_error"]
+        self.obs_vars = config.observations["obs_vars"]
         self.num_obs_state = len(self.obs_vars)
 
-        self.perturb_vars = sim_config.ensemble["perturb_vars"]
-        self.state_vars = sim_config.data_assimilation["state_vars"]
-        self.localization_distance = sim_config.data_assimilation["localization_distance"]
+        self.perturb_vars = config.ensemble["perturb_vars"]
+        self.state_vars = config.data_assimilation["state_vars"]
+        self.localization_distance = config.data_assimilation["localization_distance"]
 
         # --- Observation Hieghts
-        self.obs_heights = self.sim_config.observations["z_obs"]
-        self.z = np.linspace(0, self.ekman_config.lz, self.ekman_config.nz + 1)
+        self.obs_heights = self.config.observations["z_obs"]
+        self.z = np.linspace(0, self.config.domain["lz"], self.config.domain["nz"] + 1)
         self.obs_indices = np.array([np.abs(self.z - h).argmin() for h in self.obs_heights])
         if len(np.unique(self.obs_indices)) != len(self.obs_indices):
             raise ValueError("Multiple observation heights map to the same grid index.")
@@ -96,13 +96,13 @@ class EkmanRun:
 
 
     def perturb_ug_K(self):
-        enscr = EnsembleCreator(self.sim_config)
+        enscr = EnsembleCreator(self.config)
         ens_dict = enscr()
         
-        ug_sim = self.sim_config.parameters["ug_truth"] + self.sim_config.parameters["ug_error"]
-        K_sim = self.sim_config.parameters["K_truth"] + self.sim_config.parameters["K_error"]
+        ug_sim = self.config.parameters["ug_truth"] + self.config.parameters["ug_error"]
+        K_sim = self.config.parameters["K_truth"] + self.config.parameters["K_error"]
         
-        n_ens = self.sim_config.ensemble["ensemble_size"]
+        n_ens = self.config.ensemble["ensemble_size"]
 
         self.ug_ens = ens_dict["ug_ens"] if "ug" in self.perturb_vars else np.ones(n_ens) * ug_sim
         self.K_ens  = ens_dict["K_ens"]  if "K"  in self.perturb_vars else np.ones(n_ens) * K_sim
@@ -113,7 +113,7 @@ class EkmanRun:
         SetUp a simulation. If ug and K are single values, one single run is setup. 
         If either ug or K is a array of numbers, an ensemble of runs is setup
         """
-        sim = EkmanEns(ug=ug, vg=0, K=K, config=self.ekman_config)
+        sim = EkmanEns(ug=ug, vg=0, K=K, config=self.config)
         return sim
 
     def spin_up(self, sim: EkmanEns):
@@ -139,7 +139,7 @@ class EkmanRun:
         obs_operator =  ObservationOperator(
             obs_states=np.array([0, 1]),  # u and v
             obs_indices=self.obs_indices,
-            state_dim=self.ekman_config.state_dim,
+            state_dim=self.config.state_dim,
             num_states=self.num_obs_state,
             obs_std=self.obs_std,
         )
@@ -155,7 +155,7 @@ class EkmanRun:
             coords={
                 "zi": self.obs_indices,
                 "z": ("zi", self.z[self.obs_indices]),
-                "time": self.sim_config.data_assimilation["t0_assim"]
+                "time": self.config.data_assimilation["t0_assim"]
             },
         )
         ds_obs["z"].attrs["units"] = "m"
@@ -205,12 +205,13 @@ class EkmanRun:
         enkf = EnsembleKalmanFilter(
             ensemble_size = Xb.shape[0],
             R=R,
-            state_dim=self.ekman_config.state_dim,
+            state_dim=self.config.state_dim,
             num_states=self.num_states,
             num_params=self.num_params,
             localization_distance=self.localization_distance,
             obs_positions=obs_positions,
             )
+        
         Xa = enkf.analysis_step(Xb, Yb, y_obs)
         Xa = self.postprocess_K(Xa, Xb)
 
@@ -230,9 +231,6 @@ class EkmanRun:
             K_prior =self.K_ens,
             K_posterior=K_post,
         )
-
-
-
 
         return AssimilationState(
             Xb=Xb,
@@ -269,14 +267,14 @@ class EkmanRun:
         self.perturb_ug_K()
 
         # --- 2) Initialise and SpinUp Truth and Ensemble
-        sim_truth = self.setup_simulation(ug=self.sim_config.parameters["ug_truth"], K=self.sim_config.parameters["K_truth"])
+        sim_truth = self.setup_simulation(ug=self.config.parameters["ug_truth"], K=self.config.parameters["K_truth"])
         sim_ens = self.setup_simulation(ug=self.ug_ens, K=self.K_ens)
         self.spin_up(sim_truth)
         self.spin_up(sim_ens)
         sim_ctrl = self.copy_state(sim_ens)
 
         # --- 3) Integrate States until DA-step
-        t_assim = self.sim_config.data_assimilation["t0_assim"]
+        t_assim = self.config.data_assimilation["t0_assim"]
         self.integrate(sim_truth, t_stop=t_assim, return_dataset=False)
         self.integrate(sim_ens,   t_stop=t_assim, return_dataset=False)
 
@@ -285,7 +283,7 @@ class EkmanRun:
         assim_state = self.assimilate(sim_prior=sim_ens, observation_state=obs_state, sim_truth=sim_truth)
 
         # --- 5) Integrate until end
-        tstop = self.sim_config.total_run_time
+        tstop = self.config.timing["total_run_time"]
         ds_true = self.integrate(sim_truth, t_stop=tstop)
         ds_da   = self.integrate(sim_ens,   t_stop=tstop)
         ds_ctrl = self.integrate(sim_ctrl,  t_stop=tstop)

@@ -1,0 +1,57 @@
+timing: 
+    total_run_time: 172800 # 24 * 3600   # Sim tme AFTER t0 (i.e. after spinup) 
+    spinup_seconds: 259200 # 72 * 3600
+    dt_max: 5
+    output_interval: 60.0 
+
+domain:
+    lz: 500     # BL-height in meters
+    dz: null    # vertical resolution   <-->    If dz is favoured over nz if both specified
+    nz: 100     # nr grid-points        <-->    Ignored / overriden if dz is specified
+
+parameters:
+    fcor: 1.0e-4
+    kappa: 0.4
+    # -----------------
+    ug_truth: 10
+    K_truth: 1
+    # Ensemble parameters are centred around (param_truth +/- error)
+    ug_error: 2
+    K_error: 1.5
+    # -----------------
+
+
+ensemble: 
+    ensemble_size: 20
+    sigma_ug: 1.5       # Gaussian N(ug_truth, sigma_ug)
+    spread_K: 1.5        # If K is uniform this is max(K+/- simga_K, 0)
+    perturb_vars: ["ug", "K"]
+
+
+data_assimilation:
+    t0_assim: 14400     # 4 * 3600
+    dt_assim: 7200      # 2 * 3600
+    n_assim: 1
+    state_vars: ["ug", "K","u","v"] #["ug","K","u","v"]
+    localization_distance: 100       # in grid-points
+
+observations:
+    z_obs: [100, 200, 300, 400]    # in meters
+    # z_obs: [50, 100, 150, 200, 250, 300, 350, 400, 450]    # in meters
+    obs_error: 0.1             # Observation Error Standard-Deviation
+    obs_vars: ["u","v"]
+
+
+
+# @dataclass
+# class EkmanConfig:
+#     nz: int = 100
+#     lz: float = 500.0
+#     fcor: float = 1e-4
+#     dt_max: float = 5.0
+#     spinup_seconds: float = 72 * 3600
+#     output_interval: float = 60.0
+    
+#     def __post_init__(self):
+#         self.state_dim = self.nz+1
+#         self.dz = self.lz / self.nz
