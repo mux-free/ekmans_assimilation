@@ -276,11 +276,8 @@ class EkmanRun:
         # --- 3) Integrate States until DA-step
         t_assim = self.config.data_assimilation["t0_assim"]
         self.integrate(sim_truth, t_stop=t_assim, return_dataset=False)
-        
         self.integrate(sim_ens,   t_stop=t_assim, return_dataset=False)
-        print(sim_ens.ug.shape)
-        raise
-
+   
 
         # --- 4) DA step
         obs_state   = self.get_synthetic_obs(sim_truth)

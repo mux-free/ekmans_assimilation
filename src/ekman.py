@@ -57,7 +57,7 @@ class EkmanEns:
         ]
 
 
-        self.n_members = len(self.K)
+        self.n_members = len(self.ug)
         self.is_ensemble = self.n_members > 1
         
         if np.any(self.K <= 0):
@@ -66,7 +66,7 @@ class EkmanEns:
         self.u = self.ug[:, None] * self.z[None, :] / self.lz
         self.v = np.broadcast_to(self.vg[:, None], self.u.shape).copy()
         self.time = 0.0
-        self._boundaries()
+        # self._boundaries()
         self.history = [self._snapshot()]
 
         # --- Checks
@@ -159,22 +159,15 @@ class EkmanEns:
         dv = -self.fcor * (u - self.ug[:, None]) - np.diff(vw, axis=-1) / thickness
         
         # --- Update field (except z0)
-        self.u[:, 1:] += dt * du
-        self.v[:, 1:] += dt * dv
+        self.u[..., 1:] += dt * du
+        self.v[..., 1:] += dt * dv
+
+        # self.u[..., -1] = self.ug
+        # self.v[..., -1] = self.vg
+    
         self.time += dt
         
-    def get_CD_Km(self):
-        # Current surface drag and K-profile.
-        M1 = np.hypot(self.u[:, 1], self.v[:, 1])
-        CD = (self.kappa / np.log(self.z[1] / self.z0))**2
-        ustar = np.sqrt(CD) * M1
 
-        zh = 0.5 * (self.z[1:-1] + self.z[2:])
-        Km = self.kappa * ustar[:, None] * zh * (1 - zh / self.lz)**2
-
-        thickness = np.full(self.nz, self.dz, dtype=float)
-        thickness[0] *= 1.5
-        thickness[-1] *= 0.5
 
 
 
@@ -288,7 +281,7 @@ class EkmanEns:
             if value is not None:
                 setattr(self, name, self._parameter(value))
         
-        self._boundaries()
+        # self._boundaries()
         self._record()
         return self
 

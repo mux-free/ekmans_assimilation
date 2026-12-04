@@ -1,6 +1,6 @@
 timing: 
-    total_run_time: 172800 # 24 * 3600   # Sim tme AFTER t0 (i.e. after spinup) 
-    spinup_seconds: 259200 # 72 * 3600
+    total_run_time: 43200  # 12 * 3600   # Sim tme AFTER t0 (i.e. after spinup) 
+    spinup_seconds: 0 # 72 * 3600
     dt_max: 5
     output_interval: 60.0 
 
@@ -16,7 +16,7 @@ parameters:
     # -----------------
     ug_truth: 10
     # Ensemble parameters are centred around (param_truth +/- error)
-    ug_error: 2
+    ug_error: -0.5
     # -----------------
     # Undisputed Parameters
     fcor: 1.0e-4
@@ -27,7 +27,7 @@ parameters:
     K_error: 1.5
 
 ensemble: 
-    ensemble_size: 20
+    ensemble_size: 2
     perturb_vars: ["ug",] # "z0"
     
     # -- Perturb GeoWind
@@ -46,12 +46,13 @@ data_assimilation:
     t0_assim: 14400     # 4 * 3600
     dt_assim: 7200      # 2 * 3600
     n_assim: 1
-    state_vars: ["ug","u","v"] #["ug","K","u","v"]
+    # state_vars: ["u","v"]
+    state_vars: ["ug","u","v"]
     localization_distance: 100       # in grid-points
 
 observations:
     z_obs: [100, 200, 300, 400]    # in meters
     # z_obs: [50, 100, 150, 200, 250, 300, 350, 400, 450]    # in meters
-    obs_error: 0.1             # Observation Error Standard-Deviation
+    obs_error: 0.25             # Observation Error Standard-Deviation
     obs_vars: ["u","v"]
 
