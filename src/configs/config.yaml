@@ -6,9 +6,9 @@ timing:
 
 
 domain:
-    lz: 500     # BL-height in meters
-    dz: null    # vertical resolution   <-->    If dz is favoured over nz if both specified
-    nz: 100     # nr grid-points        <-->    Ignored / overriden if dz is specified
+    lz: 2000     # BL-height in meters
+    dz: 25    # vertical resolution   <-->    If dz is favoured over nz if both specified
+    nz: null     # nr grid-points        <-->    Ignored / overriden if dz is specified
 
 parameters:
     scheme: non_local # local

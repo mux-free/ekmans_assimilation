@@ -53,6 +53,8 @@ class EkmanEns:
         self.kappa = config.parameters["kappa"]
         self.z0 = config.parameters["z0"]
         # Make parameters 1d, s.t. we can they can be assinged to each ensemble member
+
+        self.Km = np.ones(self.zh[1:-1].shape[0])
         self.ug, self.vg, self.K = [
             a.copy() for a in np.broadcast_arrays(
                 *[np.array(x, dtype=float, ndmin=1) for x in (ug, vg, K)]
@@ -87,10 +89,7 @@ class EkmanEns:
     @property
     def dt(self):
         if self.scheme == "local":
-            return min(
-                0.45 * self.dz**2 / self.K.max(),
-                self.dt_max,
-            )
+            return min(0.45 * self.dz**2 / self.K.max(),self.dt_max)
 
         # Surface drag and friction velocity
         M1 = np.hypot(self.u[:, 0], self.v[:, 0])
@@ -105,8 +104,8 @@ class EkmanEns:
         # Diffusive loss rates in each control volume
         rate = np.zeros((self.n_members, self.nz))
 
-        rate[:, :-1] += Km / self.dz**2
-        rate[:, 1:]  += Km / self.dz**2
+        rate[:, :-1] += self.Km / self.dz**2
+        rate[:, 1:]  += self.Km / self.dz**2
 
         # Nonlinear surface drag contribution
         rate[:, 0] += 2 * CD * M1 / self.dz
@@ -122,6 +121,7 @@ class EkmanEns:
     def _boundaries(self):
         self.u[:, 0], self.v[:, 0] = 0.0, 0.0
         self.u[:, -1], self.v[:, -1] = self.ug, self.vg
+
 
     def step_K_nonlocal(self, dt: float):
         """ Time-step for u and v using non-local diffusion scheme"""
@@ -141,7 +141,7 @@ class EkmanEns:
         eta = zh / self.lz
 
         # Analytical Km profile
-        Km = self.kappa * ustar[:, None] * zh * (1 - eta)**2
+        self.Km = self.kappa * ustar[:, None] * zh * (1 - eta)**2
 
         # Momentum flux arrays, including boundary fluxes
         uw = np.zeros((self.n_members, self.nz + 1))
@@ -149,8 +149,8 @@ class EkmanEns:
         
 
         # Interior momentum fluxes
-        uw[:, 1:-1] = -Km * np.diff(u, axis=-1) / self.dz    # Km_{i+1/2} * (u_{i+1}-u_{i}) / dz
-        vw[:, 1:-1] = -Km * np.diff(v, axis=-1) / self.dz    # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
+        uw[:, 1:-1] = -self.Km * np.diff(u, axis=-1) / self.dz    # Km_{i+1/2} * (u_{i+1}-u_{i}) / dz
+        vw[:, 1:-1] = -self.Km * np.diff(v, axis=-1) / self.dz    # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
         
         # Surface momentum fluxes
         uw[:, 0] = -CD * M1 * u[:, 0]
@@ -160,7 +160,6 @@ class EkmanEns:
         vw[:, -1] = 0.0
         
 
-
         du =  self.fcor * (v - self.vg[:, None]) - np.diff(uw, axis=-1) / self.dz
         dv = -self.fcor * (u - self.ug[:, None]) - np.diff(vw, axis=-1) / self.dz
         
@@ -168,8 +167,8 @@ class EkmanEns:
         self.u += dt * du
         self.v += dt * dv
 
-        # self.u[..., -1] = self.ug
-        # self.v[..., -1] = self.vg
+        self.u[:, -1] = self.ug
+        self.v[:, -1] = self.vg
     
 
         self.time += dt
@@ -182,8 +181,6 @@ class EkmanEns:
         """ Forward Euler; both tendencies use the old wind fields """
     
         # Constant eddy-diffusivity 
-        Km = self.K[:, None]
-
         # Laplacian of wind (diffusion term)
         d2udz2 = 1 / self.dz**2 * (self.u[:, 2:] - 2*self.u[:, 1:-1] + self.u[:, :-2])
         d2vdz2 = 1 / self.dz**2 * (self.v[:, 2:] - 2*self.v[:, 1:-1] + self.v[:, :-2])
@@ -193,8 +190,8 @@ class EkmanEns:
             return self.fcor * (wind[:, 1:-1] - gwind[:, None])
         
         # Tendencies: du / dt = f(v-v_g) + K d2u/dz2    &&      dv / dt = -f(u-u_g) + K d2v/dz2
-        du = Km * d2udz2 + _acc_ageo(self.v, self.vg) 
-        dv = Km * d2vdz2 - _acc_ageo(self.u, self.ug) 
+        du = self.K[:, None] * d2udz2 + _acc_ageo(self.v, self.vg) 
+        dv = self.K[:, None] * d2vdz2 - _acc_ageo(self.u, self.ug) 
 
         self.u[:, 1:-1] += dt * du
         self.v[:, 1:-1] += dt * dv
@@ -205,7 +202,7 @@ class EkmanEns:
 
     def _snapshot(self):
         return (self.time, self.u.copy(), self.v.copy(),
-                self.ug.copy(), self.vg.copy(), self.K.copy())
+                self.ug.copy(), self.vg.copy(), self.Km.copy())
 
     def _record(self):
         state = self._snapshot()
@@ -393,10 +390,12 @@ class EkmanEns:
              "v": (("ensemble", "time", "z"), np.stack([h[2] for h in self.history], axis=1)),
              "u_g": (("ensemble", "time"), np.stack([h[3] for h in self.history], axis=1)),
              "v_g": (("ensemble", "time"), np.stack([h[4] for h in self.history], axis=1)),
-             "K": (("ensemble", "time"), np.stack([h[5] for h in self.history], axis=1))},
+             "K": (("ensemble", "time", "zh"), np.stack([h[5] for h in self.history], axis=1))},
             coords={"ensemble": np.arange(1, self.n_members+1),
                     "time": [h[0] for h in self.history], 
-                    "z": self.z},
+                    "z": self.z,
+                    "zh": self.zh[1:-1]
+                    },
         )
 
         if ds.ensemble.size==1:
