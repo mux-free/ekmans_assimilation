@@ -6,17 +6,17 @@ timing:
 
 
 domain:
-    lz: 2000     # BL-height in meters
-    dz: 25    # vertical resolution   <-->    If dz is favoured over nz if both specified
+    lz: 1500     # BL-height in meters
+    dz: 50    # vertical resolution   <-->    If dz is favoured over nz if both specified
     nz: null     # nr grid-points        <-->    Ignored / overriden if dz is specified
 
 parameters:
     scheme: non_local # local
-    z0: 0.1 # rougness length [m]
+    z0: 2 # rougness length [m]
     # -----------------
     ug_truth: 10
     # Ensemble parameters are centred around (param_truth +/- error)
-    ug_error: 2
+    ug_error: -3
     # -----------------
     # Undisputed Parameters
     fcor: 1.0e-4
@@ -27,11 +27,11 @@ parameters:
     K_error: 1.5
 
 ensemble: 
-    ensemble_size: 2
+    ensemble_size: 10
     perturb_vars: ["ug",] # "z0"
     
     # -- Perturb GeoWind
-    sigma_ug: 1.5                       # Gaussian N(ug_truth, sigma_ug)
+    sigma_ug: 2.5                       # Gaussian N(ug_truth, sigma_ug)
     # -- Perturb roughness length
     sigma_z0: null
     # -- Perturb BL-height
@@ -51,7 +51,7 @@ data_assimilation:
     localization_distance: 100       # in grid-points
 
 observations:
-    z_obs: [100, 200, 300, 400]    # in meters
+    z_obs: [100, 200, 300, 400, 1000]    # in meters
     # z_obs: [50, 100, 150, 200, 250, 300, 350, 400, 450]    # in meters
     obs_error: 0.2            # Observation Error Standard-Deviation
     obs_vars: ["u","v"]

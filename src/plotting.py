@@ -354,11 +354,11 @@ def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
         ax=ax[0, 1],
     )
 
-    plot_parameter_estimation(
-        p.K_true, p.K_prior, p.K_posterior,
-        "Eddy diffusivity", r"$K$ (m$^2$ s$^{-1}$)",
-        ax=ax[1, 1],
-    )
+    # plot_parameter_estimation(
+    #     p.K_true, p.K_prior, p.K_posterior,
+    #     "Eddy diffusivity", r"$K$ (m$^2$ s$^{-1}$)",
+    #     ax=ax[1, 1],
+    # )
 
     # --- plot Kalman gain
     if show_kalman_gain:

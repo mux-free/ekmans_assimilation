@@ -32,9 +32,9 @@ class ParameterState:
     ug_true: np.ndarray
     ug_prior: np.ndarray
     ug_posterior: np.ndarray
-    K_true: np.ndarray
-    K_prior: np.ndarray
-    K_posterior: np.ndarray
+    # K_true: np.ndarray
+    # K_prior: np.ndarray
+    # K_posterior: np.ndarray
 
 @dataclass
 class ExpState:
@@ -92,7 +92,7 @@ class EkmanRun:
 
         self.num_params = 0
         self.param_order = []
-        for param in ["ug","K"]:
+        for param in ["ug"]:
             if param in self.state_vars:
                 self.num_params += 1
                 self.param_order.append(param)
@@ -104,8 +104,8 @@ class EkmanRun:
         """ Run Checks that verify everything is passed in necessary format """
         if "ug" in self.state_vars and self.state_vars.index("ug") != 0:
             raise ValueError("'ug' must be the first element.")
-        if "K" in self.state_vars and self.state_vars.index("K") != 1:
-            raise ValueError("'K' must be the second element.")
+        # if "K" in self.state_vars and self.state_vars.index("K") != 1:
+        #     raise ValueError("'K' must be the second element.")
 
 
     def perturb_ug_K(self):
@@ -118,15 +118,15 @@ class EkmanRun:
         n_ens = self.config.ensemble["ensemble_size"]
 
         self.ug_ens = ens_dict["ug_ens"] if "ug" in self.perturb_vars else np.ones(n_ens) * ug_sim
-        self.K_ens  = ens_dict["K_ens"]  if "K"  in self.perturb_vars else np.ones(n_ens) * K_sim
+        # self.K_ens  = ens_dict["K_ens"]  if "K"  in self.perturb_vars else np.ones(n_ens) * K_sim
 
 
-    def setup_simulation(self, ug, K):
+    def setup_simulation(self, ug, vg=0):
         """ 
-        SetUp a simulation. If ug and K are single values, one single run is setup. 
-        If either ug or K is a array of numbers, an ensemble of runs is setup
+        SetUp a simulation. If ug, vg are single values, one single run is setup. 
+        If either ug or vg is a array of numbers, an ensemble of runs is setup
         """
-        sim = EkmanEns(ug=ug, vg=0, K=K, config=self.config)
+        sim = EkmanEns(ug=ug, vg=vg, config=self.config)
         return sim
 
     def spin_up(self, sim: EkmanEns):
@@ -183,15 +183,15 @@ class EkmanRun:
         )
 
 
-    def postprocess_K(self, Xa, Xb):
-        # --- 5) Post-process K, s.t. it is NOT negative
-        if "K" in self.state_vars:
-            if self.state_vars[1] == "K":
-                # If K is negative, reject!
-                Xa[:,1] = np.where(Xa[:,1]>=0, Xa[:,1], Xb[:,1])
-            else:
-                raise ValueError("If K is in state-vector, it should be second column in state vector")
-        return Xa
+    # def postprocess_K(self, Xa, Xb):
+    #     # --- 5) Post-process K, s.t. it is NOT negative
+    #     if "K" in self.state_vars:
+    #         if self.state_vars[1] == "K":
+    #             # If K is negative, reject!
+    #             Xa[:,1] = np.where(Xa[:,1]>=0, Xa[:,1], Xb[:,1])
+    #         else:
+    #             raise ValueError("If K is in state-vector, it should be second column in state vector")
+    #     return Xa
 
 
     def assimilate(
@@ -226,7 +226,7 @@ class EkmanRun:
             )
         
         Xa = enkf.analysis_step(Xb, Yb, y_obs)
-        Xa = self.postprocess_K(Xa, Xb)
+        # Xa = self.postprocess_K(Xa, Xb)
 
         # --- 5) Update Ensemble State of Ekman Model ensemble
         sim_prior.set_state_vector(Xa, self.state_vars)
@@ -234,15 +234,15 @@ class EkmanRun:
 
         # --- 6) Update parameter state
         ug_post = Xa[:,0] if "ug" in self.state_vars else None
-        K_post = Xa[:,1] if "K" in self.state_vars else None
+        # K_post = Xa[:,1] if "K" in self.state_vars else None
         
         self.parameter_state = ParameterState(
             ug_true=sim_truth.state_vector("ug"),
             ug_prior=self.ug_ens,
             ug_posterior=ug_post,
-            K_true=sim_truth.state_vector("K"),
-            K_prior =self.K_ens,
-            K_posterior=K_post,
+            # K_true=sim_truth.state_vector("K"),
+            # K_prior =self.K_ens,
+            # K_posterior=K_post,
         )
 
         return AssimilationState(
@@ -257,7 +257,7 @@ class EkmanRun:
     def create_exp_title(self, assim_state: AssimilationState):
         exp_title = []
         for i, name in enumerate(self.state_vars):
-            if name in ["ug","K"]:
+            if name in ["ug"]:
                 tit = (
                     f"{name:<3}:  "
                     f"true = {assim_state.X_true[:,i].mean():4.1f}  |  "
@@ -280,8 +280,8 @@ class EkmanRun:
         self.perturb_ug_K()
 
         # --- 2) Initialise and SpinUp Truth and Ensemble
-        sim_truth = self.setup_simulation(ug=self.config.parameters["ug_truth"], K=self.config.parameters["K_truth"])
-        sim_ens = self.setup_simulation(ug=self.ug_ens, K=self.K_ens)
+        sim_truth = self.setup_simulation(ug=self.config.parameters["ug_truth"])
+        sim_ens = self.setup_simulation(ug=self.ug_ens)
         self.spin_up(sim_truth)
         self.spin_up(sim_ens)
         sim_ctrl = self.copy_state(sim_ens)
