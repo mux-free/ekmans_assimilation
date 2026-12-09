@@ -113,6 +113,22 @@ class EkmanRun:
         # if "K" in self.state_vars and self.state_vars.index("K") != 1:
         #     raise ValueError("'K' must be the second element.")
 
+    def _checks(self):
+        """Require parameters first, followed by ordered wind blocks."""
+        canonical = ["ug", "z0", "h", "u", "v"]
+        variables = list(self.state_vars)
+
+        if not variables or len(variables) != len(set(variables)):
+            raise ValueError("state_vars must be nonempty and contain no duplicates")
+
+        unknown = set(variables) - set(canonical)
+        if unknown:
+            raise ValueError(f"Unsupported state_vars: {sorted(unknown)}")
+
+        expected = [name for name in canonical if name in variables]
+        if variables != expected:
+            raise ValueError(f"state_vars must follow this order: {expected}")
+
 
     def perturb_params(self):
         enscr = EnsembleCreator(self.config)
@@ -238,34 +254,43 @@ class EkmanRun:
         # Xa = self.postprocess_K(Xa, Xb)
 
         # --- 5) Update Ensemble State of Ekman Model ensemble
-        sim_prior.set_state_vector(Xa, self.state_vars)
-
-
-        # --- 6) Update parameter state
-        ug_post, z0_post, h_post = None, None, None
-        param_idx = 0
-        if "ug" in self.state_vars:
-            ug_post = Xa[:,param_idx]  
-            param_idx +=1
-        if "z0" in self.state_vars:
-            z0_post = Xa[:,param_idx]  
-            param_idx +=1
-        if "h" in self.state_vars:
-            h_post = Xa[:,h_post]
-            param_idx +=1
         
+        # Capture the actual prior parameters, including already-snapped heights.
+        prior_params = {
+            name: getattr(sim_prior, name).copy()
+            for name in ("ug", "z0", "h")
+        }
 
+        # Apply the analysis: this snaps h and reapplies boundary conditions.
+        sim_prior.set_state_vector(Xa, self.state_vars)
+        
+        
+        # Diagnostics must describe the state actually used by the model.
+        Xa = sim_prior.state_vector(self.state_vars)
+        # --- 6) Update parameter state
+        posterior_params = {
+            name: (
+                getattr(sim_prior, name).copy()
+                if name in self.state_vars else None
+            )
+            for name in ("ug", "z0", "h")
+        }
+
+        
         self.parameter_state = ParameterState(
             ug_true=sim_truth.state_vector("ug"),
-            ug_prior=self.ug_ens,
-            ug_posterior=ug_post,
-            z0_true=self.config.parameters["z0_truth"],
-            z0_prior=self.z0_ens,
-            z0_posterior=z0_post,
-            h_true=self.config.parameters["h_truth"],
-            h_prior=self.h_ens,
-            h_posterior=h_post,
+            ug_prior=prior_params["ug"],
+            ug_posterior=posterior_params["ug"],
+
+            z0_true=float(sim_truth.z0[0]),
+            z0_prior=prior_params["z0"],
+            z0_posterior=posterior_params["z0"],
+
+            h_true=float(sim_truth.h[0]),
+            h_prior=prior_params["h"],
+            h_posterior=posterior_params["h"],
         )
+
 
         return AssimilationState(
             Xb=Xb,

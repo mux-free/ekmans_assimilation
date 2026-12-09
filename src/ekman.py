@@ -44,6 +44,7 @@ class EkmanEns:
         self.dt_max = config.timing["dt_max"]
         self.t_tot = config.timing["total_run_time"]
         self.dt_write = config.timing["output_interval"]
+        self.time = 0.0
 
     
         # --- Handle forcings (for now ug and vg)
@@ -53,15 +54,16 @@ class EkmanEns:
                 *[np.array(x, dtype=float, ndmin=1) for x in (ug, vg, h, z0)]
             )
         ]
+
+        # Min Value for x0 after assim updates
+        self.z0_min = 1e-10
         
         self.n_members = n_members #config.ensemble["ensemble_size"]
         self.is_ensemble = self.n_members > 1
 
-
-        # --- Set BL-mask
+        # --- Innit BL-hieghts and Set BL-mask
+        self.h = self._snap_h(self.h)
         self._set_bl_mask()
-
-
 
         # --- Handle parameters
         self.fcor = config.parameters["fcor"]
@@ -73,20 +75,22 @@ class EkmanEns:
         factor = np.minimum(self.z[None, :] / self.h[:, None], 1.0)
         self.u = self.ug[:, None] * factor
         self.v = self.vg[:, None] * factor
-        
-        self.time = 0.0
-        
         self._apply_top_boundary()
         self.history = [self._snapshot()]
+        
+        
 
 
         # --- CHEKCS
         self._checks()
 
 
+
+
+
     def _set_bl_mask(self):
         self.bl_mask = self.z[None, :] < self.h[:, None]
-        self.bl_mask[:, -1] = False # Ensures that top level is always nudged to geo-wind
+        # self.bl_mask[:, -1] = False # Ensures that top level is always nudged to geo-wind
 
     def _checks(self):
         if not np.all(np.isfinite(self.h)):
@@ -95,6 +99,29 @@ class EkmanEns:
             raise ValueError("BL heights must satisfy z[0] < h <= lz")
         if not ((0 < self.z0) & (self.z0 < self.z[0])).all():
             raise ValueError("Invalid surface roughness length")
+
+
+    def clip_update_z0(self, z0_post):
+        return np.clip(z0_post, self.z0_min, None)
+
+    def constrain_update_h(self, h_post):
+        return np.clip(h_post, 0, self.lz)
+
+    def _snap_h(self, h):
+        """Snap to the nearest wind level; ties select the lower level."""
+        h = np.asarray(h, dtype=float)
+
+        if self.nz < 2:
+            raise ValueError("At least two wind levels are required")
+        if not np.all(np.isfinite(h)):
+            raise ValueError("BL heights must be finite")
+        if np.any((h <= self.z[0]) | (h > self.lz)):
+            raise ValueError("BL heights must satisfy z[0] < h <= lz")
+
+        # Exclude the first level: at least one level must remain prognostic.
+        levels = self.z[1:]
+        indices = np.abs(h[:, None] - levels[None, :]).argmin(axis=1)
+        return levels[indices].copy()
 
 
     def _compute_Km(self):
@@ -139,7 +166,6 @@ class EkmanEns:
         np.copyto(self.v, self.vg[:, None], where=~self.bl_mask)
 
 
-
     def step_K_nonlocal(self, dt: float):
         """ Time-step for u and v using non-local diffusion scheme"""
 
@@ -149,7 +175,8 @@ class EkmanEns:
         # --- Surface properties: wind-speed and surface drag
         M1 = np.hypot(self.u[:, 0], self.v[:, 0])
         CD = (self.kappa / np.log(self.z[0] / self.z0))**2  # Neutral surface drag
-
+        ustar = np.sqrt(CD) * M1
+        
         # --- Compute Km(z) profile
         Km = self._compute_Km()
         Km_int = Km[:, 1:-1]
@@ -163,7 +190,9 @@ class EkmanEns:
         vw[:, 1:-1] = -Km_int * np.diff(self.v, axis=-1) / self.dz    # Km_{i+1/2} * (v_{i+1}-v_{i}) / dz
                 
         # Lower Boundary momentum fluxes
-        uw[:, 0] = -CD * M1 * self.u[:, 0]
+        # phi = np.mod(np.arctan2(-self.u[:, 0], -self.v[:, 0]), 2 * np.pi)
+        # uw[:, 0] = ustar_squared * np.sin(phi)
+        uw[:, 0] = -CD * M1 * self.u[:, 0]     #  ustar**2 * cos(phi)
         vw[:, 0] = -CD * M1 * self.v[:, 0]
         
         # Both tendencies use the old winds
@@ -179,12 +208,14 @@ class EkmanEns:
     def _snapshot(self):
         return (
             self.time,
-            self.u.copy(), self.v.copy(),
-            self.ug.copy(), self.vg.copy(),
+            self.u.copy(),
+            self.v.copy(),
+            self.ug.copy(),
+            self.vg.copy(),
             self._compute_Km(),
-            self.z0.copy()
+            self.z0.copy(),
+            self.h.copy(),
         )
-
 
     def _record(self):
         state = self._snapshot()
@@ -251,6 +282,12 @@ class EkmanEns:
         du=None, dv=None
     ):
         """ Replace profiles/parameters or add wind increments """
+
+        # Validate and snap heights before changing any model state.
+        new_h = self.h if h is None else self._snap_h(self._parameter(h))
+        
+    
+    
         if u is not None:
             self.u[:] = self._profile(u)
 
@@ -266,13 +303,12 @@ class EkmanEns:
         for name, value in (("ug", ug), ("vg", vg), ("z0", z0)):
             if value is not None:
                 setattr(self, name, self._parameter(value))
-
+        
         if h is not None:
-            setattr(self, "h", self._parameter(h))
+            self.h = new_h
             self._set_bl_mask()
-
-
-        # Set top wind to geo-wind
+        
+        # Enforce the updated forcing at and above the updated BL boundary.
         self._apply_top_boundary()
         self._record()
 
@@ -320,11 +356,13 @@ class EkmanEns:
         """ Return xr.Dataset of current state (wihtout history) """
         return xr.Dataset(
             data_vars={
-                "u":  (("ensemble", "z"),  self.u.copy()),
-                "v":  (("ensemble", "z"),  self.v.copy()),
-                "Km": (("ensemble", "zh"), self._compute_Km().copy()),
-                "u_g": ("ensemble",        self.ug.copy()),
-                "v_g": ("ensemble",        self.vg.copy()),
+                "u":  (("ensemble", "z"),  self.u.copy(),  {"units": "m/s"}),
+                "v":  (("ensemble", "z"),  self.v.copy(),  {"units": "m/s"}),
+                "Km": (("ensemble", "zh"), self._compute_Km().copy(),  {"units": "m^2/s"}),
+                "u_g": ("ensemble",        self.ug.copy(),  {"units": "m/s"}),
+                "v_g": ("ensemble",        self.vg.copy(),  {"units": "m/s"}),
+                "z0": ("ensemble",         self.z0.copy(),   {"units": "m"}),
+                "h": ("ensemble",          self.h.copy(),    {"units": "m"}),
                 },
             coords={
                 "ensemble": np.arange(1, self.n_members+1),
@@ -341,12 +379,13 @@ class EkmanEns:
         """
         ds = xr.Dataset(
             data_vars={
-                "u":   (("ensemble", "time", "z"),  np.stack([hist[1] for hist in self.history], axis=1)),
-                "v":   (("ensemble", "time", "z"),  np.stack([hist[2] for hist in self.history], axis=1)),
-                "u_g": (("ensemble", "time"),       np.stack([hist[3] for hist in self.history], axis=1)),
-                "v_g": (("ensemble", "time"),       np.stack([hist[4] for hist in self.history], axis=1)),
-                "Km":  (("ensemble", "time", "zh"), np.stack([hist[5] for hist in self.history], axis=1)),
-                # "z0":  (("ensemble"),               np.stack([hist[6] for hist in self.history], axis=1)),
+                "u":   (("ensemble", "time", "z"),  np.stack([hist[1] for hist in self.history], axis=1), {"units": "m/s"}),
+                "v":   (("ensemble", "time", "z"),  np.stack([hist[2] for hist in self.history], axis=1), {"units": "m/s"}),
+                "u_g": (("ensemble", "time"),       np.stack([hist[3] for hist in self.history], axis=1), {"units": "m/s"}),
+                "v_g": (("ensemble", "time"),       np.stack([hist[4] for hist in self.history], axis=1), {"units": "m/s"}),
+                "Km":  (("ensemble", "time", "zh"), np.stack([hist[5] for hist in self.history], axis=1), {"units": "m^2/s"}),
+                "z0":  (("ensemble", "time"),       np.stack([hist[6] for hist in self.history], axis=1), {"units": "m"}),
+                "h":   (("ensemble", "time"),       np.stack([hist[7] for hist in self.history], axis=1), {"units": "m"},),
                 },
             
             coords={
@@ -357,10 +396,9 @@ class EkmanEns:
                 },
             )
 
-        if ds.ensemble.size==1:
-            return ds.squeeze()
-        else:
-            return ds
+        if ds.ensemble.size == 1:
+            return ds.squeeze("ensemble", drop=True)
+        return ds
 
 
 

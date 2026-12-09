@@ -102,7 +102,7 @@ def plot_parameter_estimation(
         x = np.asarray(x).ravel()
         jitter = rng.uniform(-0.05, 0.05, x.size) #np.zeros(x.size)
 
-        ax.scatter(i + jitter, x, s=18, c=color, alpha=0.30,
+        ax.scatter(i + jitter, x, s=18, c=color, alpha=0.45,
                    edgecolors="none", zorder=2)
         ax.scatter(i, x.mean(), s=95, c=color,
                    edgecolors="white", linewidths=1.2, zorder=3)
@@ -134,6 +134,9 @@ def animate_ekman(
     figsize: tuple = (7, 7),
     suptitle: str|None = None,
     styles: dict[str, dict] | None = None,
+    bl_members: xr.DataArray | None = None,
+    bl_truth: xr.DataArray | None = None,
+    bl_updated: xr.DataArray | None = None,
 ):
     """
     Animate vertical profiles of multiple DataArrays.
@@ -265,12 +268,47 @@ def animate_ekman(
     ax.set(
         xlabel="u [m/s]",
         ylabel="z [m]",
-        xlim=(xmin, xmax),
+        xlim=(xmin, xmax + 0.2),
         ylim=(zmin, zmax),
     )
 
     ax.grid(alpha=0.25)
     ax.legend(loc="upper left")
+
+
+
+
+
+    # BL height markers
+    fig.subplots_adjust(right=0.88)
+
+    ax.spines["right"].set_visible(True)
+    ax.spines["right"].set_color("k")
+
+    transform = ax.get_yaxis_transform()
+
+    bl_artists = []
+
+    for da, xpos, color, ms, alpha in [
+        (bl_members, 0.985, "k",          4, 0.35),
+        (bl_truth,   0.985, "tab:green",  9, 1.00),
+        (bl_updated, 1.015, "tab:orange", 5, 0.50),
+    ]:
+        if da is not None:
+            line, = ax.plot(
+                [], [], "o",
+                transform=transform,
+                color=color,
+                markersize=ms,
+                alpha=alpha,
+                markeredgewidth=0,
+                clip_on=False,
+                zorder=30,
+            )
+
+            bl_artists.append((da, line, xpos))
+            all_lines.append(line)
+
 
     def update(i):
 
@@ -299,6 +337,51 @@ def animate_ekman(
             else:
                 obs_line.set_data([], [])
 
+
+        # # ===================================================================
+        # # Check whether updated BL heights are available
+        # has_update = False
+
+        # if bl_updated is not None:
+        #     if "time" in bl_updated.dims:
+        #         if times[i] in bl_updated.time.values:
+        #             has_update = np.isfinite(
+        #                 bl_updated.sel(time=times[i]).values
+        #             ).any()
+        #     else:
+        #         has_update = i == np.argmin(np.abs(times - obs_time))
+
+        # # Update BL height markers
+        # for da, line, xpos in bl_artists:
+
+        #     # Hide ensemble markers on the left during updates
+        #     if da is bl_members and xpos < 1 and has_update:
+        #         line.set_data([], [])
+        #         continue
+
+        #     # Show posterior markers only during updates
+        #     if xpos > 1:
+        #         if not has_update:
+        #             line.set_data([], [])
+        #             continue
+
+        #         line.set_color("tab:orange")
+
+        #     if "time" in da.dims:
+        #         if times[i] not in da.time.values:
+        #             line.set_data([], [])
+        #             continue
+
+        #         heights = da.sel(time=times[i]).values
+        #     else:
+        #         heights = da.values
+
+        #     heights = np.asarray(heights).ravel()
+        #     heights = heights[np.isfinite(heights)]
+
+        #     line.set_data(np.full(heights.size, xpos), heights)
+        # # ===================================================================
+
         ax.set_title(f"Time = {times[i] / 3600:.1f} h")
 
         return all_lines
@@ -307,6 +390,19 @@ def animate_ekman(
 
     if obs_idx is not None:
         frames.add(obs_idx)
+
+    # # ===================================================================
+    # if bl_updated is not None:
+    #     if "time" in bl_updated.dims:
+    #         frames.update(
+    #             np.flatnonzero(
+    #                 np.isin(times, bl_updated.time.values)
+    #             )
+    #         )
+    #     else:
+    #         frames.add(np.argmin(np.abs(times - obs_time)))
+    # # ===================================================================
+
 
     ani = FuncAnimation(
         fig,
@@ -323,7 +419,6 @@ def animate_ekman(
 
 
 
-
 def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
     o = ekman_output
 
@@ -333,7 +428,7 @@ def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
     # --- Time series and parameter estimation
     fig, ax = plt.subplots(
         nrows=2, ncols=2, figsize=(12.5, 7),
-        gridspec_kw={"width_ratios": [5, 1]},
+        gridspec_kw={"width_ratios": [3, 1]},
         layout="constrained",
     )
 
@@ -355,10 +450,16 @@ def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
     )
 
     plot_parameter_estimation(
-        p.z0_true, p.z0_prior, p.z0_posterior,
-        "Roughness length", "z0 [m]",
+        p.h_true, p.h_prior, p.h_posterior,
+        "BL-height", "h [m]",
         ax=ax[1, 1],
     )
+
+    # plot_parameter_estimation(
+    #     p.z0_true, p.z0_prior, p.z0_posterior,
+    #     "Roughness length", "z0 [m]",
+    #     ax=ax[1, 1],
+    # )
 
     # --- plot Kalman gain
     if show_kalman_gain:
@@ -389,6 +490,8 @@ def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
         "Truth": {"color": "tab:green", "lw": 3},
     }
     ds_obs = o.obs_state.ds_obs
+    
+    
     ani = animate_ekman(
         data,
         observations=(ds_obs[show_var], ds_obs.z.values),
@@ -397,5 +500,17 @@ def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
         styles=styles,
         # suptitle=suptitle+f"   (N={ens.n_members})"
     )
+
+    # ani = animate_ekman(
+    #     data,
+    #     observations=(ds_obs[show_var], ds_obs.z.values),
+    #     obs_time=ds_obs.time.item(),
+    #     step=30,
+    #     styles=styles,
+    #     bl_members=o.ds_assim["h"],
+    #     bl_truth=o.ds_true["h"],
+    #     bl_updated=None,  # Replace with posterior BL heights
+    # )
+
     return ani
 

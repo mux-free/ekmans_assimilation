@@ -1,13 +1,13 @@
 timing: 
-    total_run_time: 172800 # 24 * 3600   # Sim tme AFTER t0 (i.e. after spinup) 
+    total_run_time: 43200  # 12 * 3600   # Sim tme AFTER t0 (i.e. after spinup) 
     spinup_seconds: 259200 # 72 * 3600
     dt_max: 5
     output_interval: 60.0 
 
 
 domain:
-    lz: 2500 
-    dz: 50      # vertical resolution   <-->    If dz is favoured over nz if both specified
+    lz: 750 
+    dz: 25      # vertical resolution   <-->    If dz is favoured over nz if both specified
     nz: null    # nr grid-points        <-->    Ignored if dz is specified
 
 parameters:
@@ -16,37 +16,36 @@ parameters:
     fcor: 1.0e-4
     kappa: 0.4           # van karman constant
     # -----------------
+    h_truth: 500
     z0_truth: 0.1 # rougness length [m]
     ug_truth: 10
-    h_truth: 1500
     
-    h_error: -200
-    ug_error: -3     # Ensemble parameters are centred around (param_truth + error)
-    z0_error: 0.05
+    h_error: -50
+    ug_error: -2     # Ensemble parameters are centred around (param_truth + error)
+    z0_error: 0
     
-
 
 ensemble: 
-    ensemble_size: 10
-    perturb_vars: ["ug", "h", "z0"]
+    ensemble_size: 20
+    perturb_vars: ["ug", "h",]
     
     # -- Perturb GeoWind
-    sigma_ug: 2.5                       # Gaussian N(ug_truth, sigma_ug)
+    sigma_ug: 1                       # Gaussian N(ug_truth, sigma_ug)
     # -- Perturb BL-height
-    sigma_h: 250
+    sigma_h: 50
     # --- K estimation only if we use local scheme with constant K
-    spread_z0: 0.5        # If K is uniform this is max(K+/- simga_K, 0)
+    spread_z0: 0
 
 
 data_assimilation:
     t0_assim: 14400     # 4 * 3600
     dt_assim: 7200      # 2 * 3600
     n_assim: 1
-    state_vars: ["ug", "z0", "h"] #["ug","u","v"]
+    state_vars: ["ug", "h"] # ["z0","u","v"]
     localization_distance: 100       # in grid-points
 
 observations:
-    z_obs: [100, 200, 300, 400, 1000]    # in meters
+    z_obs: [100, 200, 300, 400,]    # in meters
     # z_obs: [50, 100, 150, 200, 250, 300, 350, 400, 450]    # in meters
     obs_error: 0.25            # Observation Error Standard-Deviation
     obs_vars: ["u","v"]
