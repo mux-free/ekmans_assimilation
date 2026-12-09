@@ -32,9 +32,12 @@ class ParameterState:
     ug_true: np.ndarray
     ug_prior: np.ndarray
     ug_posterior: np.ndarray
-    # K_true: np.ndarray
-    # K_prior: np.ndarray
-    # K_posterior: np.ndarray
+    h_true: np.ndarray
+    h_prior: np.ndarray
+    h_posterior: np.ndarray
+    z0_true: np.ndarray
+    z0_prior: np.ndarray
+    z0_posterior: np.ndarray
 
 @dataclass
 class ExpState:
@@ -45,7 +48,6 @@ class ExpState:
     assim_state: AssimilationState | Sequence[AssimilationState]
     obs_state: ObservationState | Sequence[ObservationState]
     parameter_state: ParameterState
-
 
 
 
@@ -65,18 +67,15 @@ class EkmanRun:
         # --- Observation Hieghts
         self.obs_heights = self.config.observations["z_obs"]
         
-        
-        # # OLD
-        # self.z = np.linspace(0, self.config.domain["lz"], self.config.domain["nz"] + 1)
-        
-        self.zh = np.linspace(
-            0,
-            self.config.domain["lz"],
-            self.config.domain["nz"] + 1
-        )
-
+        # --- Define model grid  (vertical column)
+        self.lz = config.domain["lz"]
+        self.nz = config.domain["nz"]
+        self.dz = config.domain["dz"]
+        self.zh = np.linspace(0, self.lz, self.nz + 1)
         self.z = 0.5 * (self.zh[:-1] + self.zh[1:])
         
+        # ---
+        self.n_members = config.ensemble["ensemble_size"]
         
         self.obs_indices = np.array([np.abs(self.z - h).argmin() for h in self.obs_heights])
         if len(np.unique(self.obs_indices)) != len(self.obs_indices):
@@ -92,13 +91,20 @@ class EkmanRun:
 
         self.num_params = 0
         self.param_order = []
-        for param in ["ug"]:
+        for param in ["ug","z0","h"]:
             if param in self.state_vars:
                 self.num_params += 1
                 self.param_order.append(param)
 
         # --- Perform checks to 
         self._checks()
+
+
+    def __repr__(self):
+        pass
+    def __str__(self):
+            pass
+
 
     def _checks(self):
         """ Run Checks that verify everything is passed in necessary format """
@@ -108,25 +114,28 @@ class EkmanRun:
         #     raise ValueError("'K' must be the second element.")
 
 
-    def perturb_ug_K(self):
+    def perturb_params(self):
         enscr = EnsembleCreator(self.config)
         ens_dict = enscr()
         
-        ug_sim = self.config.parameters["ug_truth"] + self.config.parameters["ug_error"]
-        K_sim = self.config.parameters["K_truth"] + self.config.parameters["K_error"]
-        
         n_ens = self.config.ensemble["ensemble_size"]
-
+        
+        ug_sim = self.config.parameters["ug_truth"] + self.config.parameters["ug_error"]
         self.ug_ens = ens_dict["ug_ens"] if "ug" in self.perturb_vars else np.ones(n_ens) * ug_sim
-        # self.K_ens  = ens_dict["K_ens"]  if "K"  in self.perturb_vars else np.ones(n_ens) * K_sim
+
+        h_sim = self.config.parameters["h_truth"] + self.config.parameters["h_error"]
+        self.h_ens = ens_dict["h_ens"] if "h" in self.perturb_vars else np.ones(n_ens) * h_sim
+
+        z0_sim = self.config.parameters["z0_truth"] + self.config.parameters["z0_error"]
+        self.z0_ens =  ens_dict["z0_ens"] if "z0" in self.perturb_vars else np.ones(n_ens) * z0_sim
 
 
-    def setup_simulation(self, ug, vg=0):
+    def setup_simulation(self, ug, vg=0, h=1000, z0=0.1, n_members=1):
         """ 
         SetUp a simulation. If ug, vg are single values, one single run is setup. 
         If either ug or vg is a array of numbers, an ensemble of runs is setup
         """
-        sim = EkmanEns(ug=ug, vg=vg, config=self.config)
+        sim = EkmanEns(ug=ug, vg=vg, h=h, z0=z0, n_members=n_members, config=self.config)
         return sim
 
     def spin_up(self, sim: EkmanEns):
@@ -233,16 +242,29 @@ class EkmanRun:
 
 
         # --- 6) Update parameter state
-        ug_post = Xa[:,0] if "ug" in self.state_vars else None
-        # K_post = Xa[:,1] if "K" in self.state_vars else None
+        ug_post, z0_post, h_post = None, None, None
+        param_idx = 0
+        if "ug" in self.state_vars:
+            ug_post = Xa[:,param_idx]  
+            param_idx +=1
+        if "z0" in self.state_vars:
+            z0_post = Xa[:,param_idx]  
+            param_idx +=1
+        if "h" in self.state_vars:
+            h_post = Xa[:,h_post]
+            param_idx +=1
         
+
         self.parameter_state = ParameterState(
             ug_true=sim_truth.state_vector("ug"),
             ug_prior=self.ug_ens,
             ug_posterior=ug_post,
-            # K_true=sim_truth.state_vector("K"),
-            # K_prior =self.K_ens,
-            # K_posterior=K_post,
+            z0_true=self.config.parameters["z0_truth"],
+            z0_prior=self.z0_ens,
+            z0_posterior=z0_post,
+            h_true=self.config.parameters["h_truth"],
+            h_prior=self.h_ens,
+            h_posterior=h_post,
         )
 
         return AssimilationState(
@@ -277,11 +299,22 @@ class EkmanRun:
         """ Run Experiment with single assimilation step """
 
         # --- 1) Create perturbed parameters (NOTE: only if they are in state-vectr)
-        self.perturb_ug_K()
+        self.perturb_params()
 
         # --- 2) Initialise and SpinUp Truth and Ensemble
-        sim_truth = self.setup_simulation(ug=self.config.parameters["ug_truth"])
-        sim_ens = self.setup_simulation(ug=self.ug_ens)
+        sim_truth = self.setup_simulation(
+            ug=self.config.parameters["ug_truth"], 
+            h=self.config.parameters["h_truth"],
+            z0=self.config.parameters["z0_truth"],
+            n_members=1
+            )
+        sim_ens = self.setup_simulation(
+            ug=self.ug_ens,
+            h=self.h_ens,
+            z0=self.z0_ens,
+            n_members=self.n_members
+            )
+        
         self.spin_up(sim_truth)
         self.spin_up(sim_ens)
         sim_ctrl = self.copy_state(sim_ens)

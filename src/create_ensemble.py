@@ -15,17 +15,16 @@ class EnsembleCreator:
         
         self.params = config.parameters
         self.ug_sim = self.params["ug_truth"] + self.params["ug_error"]
-        self.K_sim  = self.params["K_truth"] + self.params["K_error"]
         self.sigma_ug = config.ensemble["sigma_ug"]
-        self.rng = np.random.default_rng(random_seed)
         
-        self.K_ens_distri = K_ens_distri
-        if K_ens_distri == "uniform":
-            sigma_K = config.ensemble["spread_K"]
-            self.low_K  = max(0.01, self.K_sim - sigma_K) 
-            self.high_K = self.K_sim + sigma_K
-        else:
-            raise ValueError(f"Not implemented parameter ensemble of K with distribution: {K_ens_distri}")
+        self.h_sim = self.params["h_truth"] + self.params["h_error"]
+        self.sigma_h = config.ensemble["sigma_h"]
+        
+        self.z0_sim = self.params["z0_truth"] + self.params["z0_error"]
+        self.z0_spread = config.ensemble["spread_z0"]
+        
+        self.rng = np.random.default_rng(random_seed)
+    
         self.random_seed = random_seed
 
         
@@ -33,13 +32,21 @@ class EnsembleCreator:
         # -- Normal distribution around a mean
         self.ug_ens = self.rng.normal(self.ug_sim, self.sigma_ug, self.n_members)
         
-    def param_ensemble_K_uniform(self):
+    def param_ensemble_h_gauss(self):
+        # -- Normal distribution around a mean
+        self.h_ens = self.rng.normal(self.h_sim, self.sigma_h, self.n_members)
+
+
+    def param_ensemble_z0_uniform(self):
         # -- Uniform distirbutioon with specified bounds
-        self.K_ens = self.rng.uniform(self.low_K, self.high_K, self.n_members)  
+        z0_min = 1e-3
+        z0_max = self.z0_sim + self.z0_spread
+        self.z0_ens = self.rng.uniform(z0_min, z0_max, self.n_members)  
         
-    def param_ensemble_K_lognorm(self, mu_K, sigma_lnK):
+    def param_ensemble_z0_lognorm(self, mu_z0, sigma_lnz0):
         # -- Log-Normal distribution 
-        self.K_ens = mu_K * np.exp(sigma_lnK * self.rng.standard_normal(self.n_members))
+        self.z0_ens = mu_z0 * np.exp(sigma_lnz0 * self.rng.standard_normal(self.n_members))
+
 
     def plot_params_spread(self):
         ncols=1
@@ -54,13 +61,13 @@ class EnsembleCreator:
                 ncols+=1
                 ax.axhline(y=self.ug_sim, color="tab:blue", linestyle="--", label="model")
             
-        if hasattr(self, 'K_ens') and "K" in self.c.data_assimilation["state_vars"]:
+        if hasattr(self, 'h_ens') and "h" in self.c.data_assimilation["state_vars"]:
             ncols+=1
-            ax.scatter(np.arange(1,self.n_members+1, dtype=int), self.K_ens, color="tab:orange", label="K")
-            ax.axhline(y=self.params["K_truth"], color="tab:orange")
-            if self.params["K_truth"] != self.K_sim:
-                ax.axhline(y=self.K_sim, color="tab:orange", linestyle="--")
-            ylabel+="K [m^2/s]"
+            ax.scatter(np.arange(1,self.n_members+1, dtype=int), self.h_ens, color="tab:orange", label="h")
+            ax.axhline(y=self.params["h_truth"], color="tab:orange")
+            if self.params["h_truth"] != self.h_sim:
+                ax.axhline(y=self.h_sim, color="tab:orange", linestyle="--")
+            ylabel+="h [m]"
 
         ax.set_xlabel("Member")
         ax.set_ylabel(ylabel)
@@ -75,9 +82,12 @@ class EnsembleCreator:
             self.param_ensemble_ug_gauss()
             param_ens_dict["ug_ens"] = self.ug_ens
 
-        if "K" in self.c.ensemble["perturb_vars"]:
-            if self.K_ens_distri == "uniform":
-                self.param_ensemble_K_uniform()
-                param_ens_dict["K_ens"] = self.K_ens
+        if "h" in self.c.ensemble["perturb_vars"]:
+            self.param_ensemble_h_gauss()
+            param_ens_dict["h_ens"] = self.h_ens
+
+        if "z0" in self.c.ensemble["perturb_vars"]:
+            self.param_ensemble_z0_uniform()
+            param_ens_dict["z0_ens"] = self.z0_ens
 
         return param_ens_dict

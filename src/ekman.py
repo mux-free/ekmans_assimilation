@@ -20,25 +20,24 @@ class EkmanEns:
 
     def __init__(
         self, 
-        ug: float | Sequence[float], 
-        vg: float | Sequence[float], 
+        ug:  float | Sequence[float], 
+        vg:  float | Sequence[float], 
+        h: float | Sequence[float],
+        z0:  float | Sequence[float],
+        n_members: int, 
         config: EkmanConfig, 
-        random_seed: int =14
+        random_seed: int = 14
         ):
         
         self.config = config
         self.random_seed = random_seed
     
-
         # --- Handle vertical coordinate-system
         self.lz = config.domain["lz"]
         self.nz = config.domain["nz"]
         self.dz = config.domain["dz"]
-        
         self.zh = np.linspace(0, self.lz, self.nz + 1)
         self.z = 0.5 * (self.zh[:-1] + self.zh[1:])
-        # self.z = np.linspace(0, self.lz, self.nz + 1)
-
 
         # --- Handle timing
         self.t_spinup = config.timing["spinup_seconds"]
@@ -46,38 +45,69 @@ class EkmanEns:
         self.t_tot = config.timing["total_run_time"]
         self.dt_write = config.timing["output_interval"]
 
+    
         # --- Handle forcings (for now ug and vg)
         # Make parameters 1d, s.t. we can they can be assinged to each ensemble member
-        self.ug, self.vg = [
+        self.ug, self.vg, self.h, self.z0 = [
             a.copy() for a in np.broadcast_arrays(
-                *[np.array(x, dtype=float, ndmin=1) for x in (ug, vg)]
+                *[np.array(x, dtype=float, ndmin=1) for x in (ug, vg, h, z0)]
             )
         ]
         
+        self.n_members = n_members #config.ensemble["ensemble_size"]
+        self.is_ensemble = self.n_members > 1
+
+
+        # --- Set BL-mask
+        self._set_bl_mask()
+
+
 
         # --- Handle parameters
         self.fcor = config.parameters["fcor"]
         self.kappa = config.parameters["kappa"]
-        self.z0 = config.parameters["z0"]
-        self.n_members = len(self.ug)
-        self.is_ensemble = self.n_members > 1
-        
 
+        
         # --- Initialise Model 
-        self.u = self.ug[:, None] * self.z[None, :] / self.lz
-        self.v = np.broadcast_to(self.vg[:, None], self.u.shape).copy()
+        # Linear initial wind profile, capped at BL height
+        factor = np.minimum(self.z[None, :] / self.h[:, None], 1.0)
+        self.u = self.ug[:, None] * factor
+        self.v = self.vg[:, None] * factor
+        
         self.time = 0.0
+        
+        self._apply_top_boundary()
         self.history = [self._snapshot()]
 
-        self._apply_top_boundary()
+
+        # --- CHEKCS
+        self._checks()
+
+
+    def _set_bl_mask(self):
+        self.bl_mask = self.z[None, :] < self.h[:, None]
+        self.bl_mask[:, -1] = False # Ensures that top level is always nudged to geo-wind
+
+    def _checks(self):
+        if not np.all(np.isfinite(self.h)):
+            raise ValueError("BL heights must be finite")
+        if np.any((self.h <= self.z[0]) | (self.h > self.lz)):
+            raise ValueError("BL heights must satisfy z[0] < h <= lz")
+        if not ((0 < self.z0) & (self.z0 < self.z[0])).all():
+            raise ValueError("Invalid surface roughness length")
 
 
     def _compute_Km(self):
+        """ Compute eddy viscotiy profile from ground up to BL-HEIGHT! (Not top of domain, which might be higher) """
         M1 = np.hypot(self.u[:, 0], self.v[:, 0])
+        
         ustar = self.kappa * M1 / np.log(self.z[0] / self.z0)
         zh = self.zh[None, :]
-        return self.kappa * ustar[:, None] * zh * (1 - zh / self.lz)**2
+        h = self.h[:, None]
+        Km = self.kappa * ustar[:, None] * zh * (np.maximum(1 - zh / h, 0))**2
+        return Km
 
+    
 
     @property
     def dt(self):
@@ -95,20 +125,19 @@ class EkmanEns:
 
         # Nonlinear surface drag
         rate[:, 0] += 2 * CD * M1 / self.dz
-
-        ustar = np.sqrt(CD) * M1
-        # Interior flux levels
-        zh = self.zh[1:-1]
-        
+                
         # Last wind level is prescribed, not prognostic
-        max_rate = rate[:, :-1].max()
+        # max_rate = rate[:, :-1].max()
+        max_rate = np.max(rate, where=self.bl_mask, initial=0.0)
         return min(self.dt_max, 0.8 / max_rate) if max_rate > 0 else self.dt_max
         
         
 
     def _apply_top_boundary(self):
-        self.u[:, -1] = self.ug
-        self.v[:, -1] = self.vg
+        """Prescribe geostrophic wind at and above each BL height."""
+        np.copyto(self.u, self.ug[:, None], where=~self.bl_mask)
+        np.copyto(self.v, self.vg[:, None], where=~self.bl_mask)
+
 
 
     def step_K_nonlocal(self, dt: float):
@@ -141,16 +170,11 @@ class EkmanEns:
         du =  self.fcor * (self.v - self.vg[:, None]) - np.diff(uw, axis=-1) / self.dz
         dv = -self.fcor * (self.u - self.ug[:, None]) - np.diff(vw, axis=-1) / self.dz
     
-        # --- Update all prognostic wind levels (except the prescribed last level)
-        self.u[:, :-1] += dt * du[:, :-1]
-        self.v[:, :-1] += dt * dv[:, :-1]
+        self.u[self.bl_mask] += dt * du[self.bl_mask]
+        self.v[self.bl_mask] += dt * dv[self.bl_mask]
 
         self.time += dt
-
-        # # Top momentum flux = 0
-        # uw[:, -1], vw[:, -1] = 0, 0
-        
-        
+            
 
     def _snapshot(self):
         return (
@@ -158,6 +182,7 @@ class EkmanEns:
             self.u.copy(), self.v.copy(),
             self.ug.copy(), self.vg.copy(),
             self._compute_Km(),
+            self.z0.copy()
         )
 
 
@@ -210,6 +235,8 @@ class EkmanEns:
     def _parameter(self, value):
         return np.broadcast_to(np.asarray(value, float), (self.n_members,)).copy()
 
+
+        
     def _profile(self, value):
         """ Broadcast profile to (ensemble, nz) """
         a = np.asarray(value, dtype=float)
@@ -217,12 +244,13 @@ class EkmanEns:
 
 
     def update(
-        self, u=None, v=None,
+        self, 
+        u=None, v=None,
         ug=None, vg=None,
+        z0=None, h=None,
         du=None, dv=None
     ):
         """ Replace profiles/parameters or add wind increments """
-        
         if u is not None:
             self.u[:] = self._profile(u)
 
@@ -235,9 +263,14 @@ class EkmanEns:
         if dv is not None:
             self.v += self._profile(dv)
 
-        for name, value in (("ug", ug), ("vg", vg)):
+        for name, value in (("ug", ug), ("vg", vg), ("z0", z0)):
             if value is not None:
                 setattr(self, name, self._parameter(value))
+
+        if h is not None:
+            setattr(self, "h", self._parameter(h))
+            self._set_bl_mask()
+
 
         # Set top wind to geo-wind
         self._apply_top_boundary()
@@ -248,16 +281,16 @@ class EkmanEns:
 
     def state_vector(self, variables=("u", "v", "ug", "vg")):
         """ (N, D) matrix for the EnKF; u and v exclude fixed boundary levels """
-        
         if isinstance(variables, str):
             variables = (variables,)
-        parts = [getattr(self, v) if v in ("u", "v")
-                 else getattr(self, v)[:, None] for v in variables]
+        parts = [getattr(self, var) if var in ("u", "v")
+                 else getattr(self, var)[:, None] for var in variables]
         return np.concatenate(parts, axis=1).copy()
 
 
-    def set_state_vector(self, X, variables=("u", "v", "ug", "vg", "K")):
-        """Apply an EnKF posterior shaped (N, D) or (N, *, *) """
+
+    def set_state_vector(self, X, variables=("u", "v", "ug", "vg")):
+        """ Update state / parameters with EnKF-posterior shaped (N, D)"""
         
         if isinstance(variables, str):
             variables = (variables,)
@@ -274,6 +307,7 @@ class EkmanEns:
             block = X[:, i:i+size]
             values[name] = block if name in ("u", "v") else block[:, 0]
             i += size
+        # --- Update state / parameters!
         self.update(**values)
 
 
@@ -288,7 +322,7 @@ class EkmanEns:
             data_vars={
                 "u":  (("ensemble", "z"),  self.u.copy()),
                 "v":  (("ensemble", "z"),  self.v.copy()),
-                "Km": (("ensemble", "zh"), self.Km.copy()),
+                "Km": (("ensemble", "zh"), self._compute_Km().copy()),
                 "u_g": ("ensemble",        self.ug.copy()),
                 "v_g": ("ensemble",        self.vg.copy()),
                 },
@@ -307,17 +341,17 @@ class EkmanEns:
         """
         ds = xr.Dataset(
             data_vars={
-                "u":   (("ensemble", "time", "z"),  np.stack([h[1] for h in self.history], axis=1)),
-                "v":   (("ensemble", "time", "z"),  np.stack([h[2] for h in self.history], axis=1)),
-                "u_g": (("ensemble", "time"),       np.stack([h[3] for h in self.history], axis=1)),
-                "v_g": (("ensemble", "time"),       np.stack([h[4] for h in self.history], axis=1)),
-                "Km":  (("ensemble", "time", "zh"), np.stack([h[5] for h in self.history], axis=1)),
-                # "z0":  (("ensemble"), np.stack([h[6] for h in self.history], axis=1)),
+                "u":   (("ensemble", "time", "z"),  np.stack([hist[1] for hist in self.history], axis=1)),
+                "v":   (("ensemble", "time", "z"),  np.stack([hist[2] for hist in self.history], axis=1)),
+                "u_g": (("ensemble", "time"),       np.stack([hist[3] for hist in self.history], axis=1)),
+                "v_g": (("ensemble", "time"),       np.stack([hist[4] for hist in self.history], axis=1)),
+                "Km":  (("ensemble", "time", "zh"), np.stack([hist[5] for hist in self.history], axis=1)),
+                # "z0":  (("ensemble"),               np.stack([hist[6] for hist in self.history], axis=1)),
                 },
             
             coords={
                 "ensemble": np.arange(1, self.n_members+1),
-                "time": [h[0] for h in self.history], 
+                "time": [hist[0] for hist in self.history], 
                 "z": self.z,
                 "zh": self.zh
                 },

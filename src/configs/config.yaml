@@ -6,53 +6,48 @@ timing:
 
 
 domain:
-    lz: 1500     # BL-height in meters
-    dz: 50    # vertical resolution   <-->    If dz is favoured over nz if both specified
-    nz: null     # nr grid-points        <-->    Ignored / overriden if dz is specified
+    lz: 2500 
+    dz: 50      # vertical resolution   <-->    If dz is favoured over nz if both specified
+    nz: null    # nr grid-points        <-->    Ignored if dz is specified
 
 parameters:
-    scheme: non_local # local
-    z0: 2 # rougness length [m]
-    # -----------------
-    ug_truth: 10
-    # Ensemble parameters are centred around (param_truth +/- error)
-    ug_error: -3
     # -----------------
     # Undisputed Parameters
     fcor: 1.0e-4
     kappa: 0.4           # van karman constant
+    # -----------------
+    z0_truth: 0.1 # rougness length [m]
+    ug_truth: 10
+    h_truth: 1500
     
-    # # --- K estimation only if we use local scheme with constant K
-    K_truth: 1
-    K_error: 1.5
+    h_error: -200
+    ug_error: -3     # Ensemble parameters are centred around (param_truth + error)
+    z0_error: 0.05
+    
+
 
 ensemble: 
     ensemble_size: 10
-    perturb_vars: ["ug",] # "z0"
+    perturb_vars: ["ug", "h", "z0"]
     
     # -- Perturb GeoWind
     sigma_ug: 2.5                       # Gaussian N(ug_truth, sigma_ug)
-    # -- Perturb roughness length
-    sigma_z0: null
     # -- Perturb BL-height
-    sigma_h: null
-
-    # # --- K estimation only if we use local scheme with constant K
-    spread_K: 1.5        # If K is uniform this is max(K+/- simga_K, 0)
-    # perturb_vars: ["ug", "K"]
+    sigma_h: 250
+    # --- K estimation only if we use local scheme with constant K
+    spread_z0: 0.5        # If K is uniform this is max(K+/- simga_K, 0)
 
 
 data_assimilation:
     t0_assim: 14400     # 4 * 3600
     dt_assim: 7200      # 2 * 3600
     n_assim: 1
-    state_vars: ["ug","u","v"] #["ug","K","u","v"]
-    # state_vars: ["ug","u","v"]
+    state_vars: ["ug", "z0", "h"] #["ug","u","v"]
     localization_distance: 100       # in grid-points
 
 observations:
     z_obs: [100, 200, 300, 400, 1000]    # in meters
     # z_obs: [50, 100, 150, 200, 250, 300, 350, 400, 450]    # in meters
-    obs_error: 0.2            # Observation Error Standard-Deviation
+    obs_error: 0.25            # Observation Error Standard-Deviation
     obs_vars: ["u","v"]
 

@@ -350,15 +350,15 @@ def ekman_plotting(ekman_output, show_kalman_gain=False, show_var="u"):
 
     plot_parameter_estimation(
         p.ug_true, p.ug_prior, p.ug_posterior,
-        "Geostrophic wind", r"$u_g$ (m s$^{-1}$)",
+        "Geostrophic wind", "ug [m/s]",
         ax=ax[0, 1],
     )
 
-    # plot_parameter_estimation(
-    #     p.K_true, p.K_prior, p.K_posterior,
-    #     "Eddy diffusivity", r"$K$ (m$^2$ s$^{-1}$)",
-    #     ax=ax[1, 1],
-    # )
+    plot_parameter_estimation(
+        p.z0_true, p.z0_prior, p.z0_posterior,
+        "Roughness length", "z0 [m]",
+        ax=ax[1, 1],
+    )
 
     # --- plot Kalman gain
     if show_kalman_gain:
