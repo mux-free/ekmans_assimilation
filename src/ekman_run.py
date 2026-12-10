@@ -55,6 +55,8 @@ class EkmanRun:
     def __init__(self, config: EkmanConfig):
         self.config = config
         
+        self.random_seed = 20
+
         # --- short-hands
         self.obs_std = config.observations["obs_error"]
         self.obs_vars = config.observations["obs_vars"]
@@ -131,7 +133,7 @@ class EkmanRun:
 
 
     def perturb_params(self):
-        enscr = EnsembleCreator(self.config)
+        enscr = EnsembleCreator(self.config, random_seed=self.random_seed)
         ens_dict = enscr()
         
         n_ens = self.config.ensemble["ensemble_size"]
@@ -151,7 +153,7 @@ class EkmanRun:
         SetUp a simulation. If ug, vg are single values, one single run is setup. 
         If either ug or vg is a array of numbers, an ensemble of runs is setup
         """
-        sim = EkmanEns(ug=ug, vg=vg, h=h, z0=z0, n_members=n_members, config=self.config)
+        sim = EkmanEns(ug=ug, vg=vg, h=h, z0=z0, n_members=n_members, config=self.config, random_seed=self.random_seed)
         return sim
 
     def spin_up(self, sim: EkmanEns):
@@ -180,6 +182,7 @@ class EkmanRun:
             state_dim=self.config.state_dim,
             num_states=self.num_obs_state,
             obs_std=self.obs_std,
+            random_seed=self.random_seed
         )
         H = obs_operator.obs_matrix
         y_true = (sim_truth.state_vector(("u", "v")) @ H.T)[0]
@@ -248,13 +251,13 @@ class EkmanRun:
             num_params=self.num_params,
             localization_distance=self.localization_distance,
             obs_positions=obs_positions,
+            random_seed=self.random_seed,
             )
         
         Xa = enkf.analysis_step(Xb, Yb, y_obs)
         # Xa = self.postprocess_K(Xa, Xb)
 
         # --- 5) Update Ensemble State of Ekman Model ensemble
-        
         # Capture the actual prior parameters, including already-snapped heights.
         prior_params = {
             name: getattr(sim_prior, name).copy()
@@ -291,7 +294,6 @@ class EkmanRun:
             h_posterior=posterior_params["h"],
         )
 
-
         return AssimilationState(
             Xb=Xb,
             Xa=Xa,
@@ -323,10 +325,14 @@ class EkmanRun:
     def __call__(self):
         """ Run Experiment with single assimilation step """
 
-        # --- 1) Create perturbed parameters (NOTE: only if they are in state-vectr)
+        # ======================================================
+        # --- 1) Ensemble Generation Create perturbed parameters (NOTE: only if they are in state-vectr)
+        # ======================================================
         self.perturb_params()
 
-        # --- 2) Initialise and SpinUp Truth and Ensemble
+        # ======================================================
+        # --- 2) SpinUp Truth and Ensemble
+        # ======================================================
         sim_truth = self.setup_simulation(
             ug=self.config.parameters["ug_truth"], 
             h=self.config.parameters["h_truth"],
@@ -339,22 +345,33 @@ class EkmanRun:
             z0=self.z0_ens,
             n_members=self.n_members
             )
-        
         self.spin_up(sim_truth)
         self.spin_up(sim_ens)
         sim_ctrl = self.copy_state(sim_ens)
 
-        # --- 3) Integrate States until DA-step
-        t_assim = self.config.data_assimilation["t0_assim"]
-        self.integrate(sim_truth, t_stop=t_assim, return_dataset=False)
-        self.integrate(sim_ens,   t_stop=t_assim, return_dataset=False)
-   
 
-        # --- 4) DA step
-        obs_state   = self.get_synthetic_obs(sim_truth)
-        assim_state = self.assimilate(sim_prior=sim_ens, observation_state=obs_state, sim_truth=sim_truth)
+        # ======================================================
+        # --- 3) Data Assimilation
+        # ======================================================
+        if self.config.data_assimilation["active"]:
+            # --- 3.1) Loop over all DA increments
+            n_assim = self.config.data_assimilation["n_assim"]
+            t0_assim = self.config.data_assimilation["t0_assim"]
+            dt_assim = self.config.data_assimilation["dt_assim"]
+            
+            for da_step in range(n_assim):
+                t_assim = t0_assim + da_step*dt_assim
+                print("\nt_assim: ", t_assim)
+                self.integrate(sim_truth, t_stop=t_assim, return_dataset=False)
+                self.integrate(sim_ens,   t_stop=t_assim, return_dataset=False)
+                obs_state   = self.get_synthetic_obs(sim_truth)
+                assim_state = self.assimilate(sim_prior=sim_ens, observation_state=obs_state, sim_truth=sim_truth)
+        else:
+            obs_state  = None
+            assim_state= None
 
-        # --- 5) Integrate until end
+
+        # --- 4) Integrate until end
         tstop = self.config.timing["total_run_time"]
         ds_true = self.integrate(sim_truth, t_stop=tstop)
         ds_da   = self.integrate(sim_ens,   t_stop=tstop)
@@ -362,9 +379,9 @@ class EkmanRun:
 
         # --------------------------------------
         rmse_dict = {
-            "Control": rmse(ds_ctrl, ds_true, dim=["z","ensemble"])["u"],
-            "Members": rmse(ds_da, ds_true, dim="z")["u"],
-            "EnsMean": rmse(ds_da, ds_true, dim=["z","ensemble"])["u"]
+            "Control": rmse(ds_ctrl, ds_true, dim=["z","ensemble"], z_bounds=[None, self.config.parameters["h_truth"]])["u"],
+            "Members": rmse(ds_da, ds_true, dim="z", z_bounds=[None, self.config.parameters["h_truth"]])["u"],
+            "EnsMean": rmse(ds_da, ds_true, dim=["z","ensemble"], z_bounds=[None, self.config.parameters["h_truth"]])["u"]
             }
 
         return ExpState(

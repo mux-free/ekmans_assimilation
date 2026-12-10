@@ -21,12 +21,12 @@ parameters:
     ug_truth: 10
     
     h_error: -50
-    ug_error: -2     # Ensemble parameters are centred around (param_truth + error)
+    ug_error: 2     # Ensemble parameters are centred around (param_truth + error)
     z0_error: 0
     
 
 ensemble: 
-    ensemble_size: 20
+    ensemble_size: 10
     perturb_vars: ["ug", "h",]
     
     # -- Perturb GeoWind
@@ -38,15 +38,16 @@ ensemble:
 
 
 data_assimilation:
-    t0_assim: 14400     # 4 * 3600
-    dt_assim: 7200      # 2 * 3600
-    n_assim: 1
+    active: 1
+    t0_assim: 7200     # 2 * 3600
+    dt_assim: 3600      # 1 * 3600
+    n_assim: 2
     state_vars: ["ug", "h"] # ["z0","u","v"]
     localization_distance: 100       # in grid-points
 
 observations:
-    z_obs: [100, 200, 300, 400,]    # in meters
+    z_obs: [50,100,150,200]    # in meters
     # z_obs: [50, 100, 150, 200, 250, 300, 350, 400, 450]    # in meters
-    obs_error: 0.25            # Observation Error Standard-Deviation
+    obs_error: 0.5            # Observation Error Standard-Deviation
     obs_vars: ["u","v"]
 

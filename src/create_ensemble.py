@@ -6,7 +6,7 @@ class EnsembleCreator:
     def __init__(
         self,
         config: EkmanConfig,
-        random_seed: int = 14,
+        random_seed: int,
         K_ens_distri: str = "uniform" # OR "lognormal"
     ):  
 

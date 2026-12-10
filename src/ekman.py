@@ -26,7 +26,7 @@ class EkmanEns:
         z0:  float | Sequence[float],
         n_members: int, 
         config: EkmanConfig, 
-        random_seed: int = 14
+        random_seed: int,
         ):
         
         self.config = config
@@ -79,12 +79,8 @@ class EkmanEns:
         self.history = [self._snapshot()]
         
         
-
-
         # --- CHEKCS
         self._checks()
-
-
 
 
 
@@ -402,14 +398,18 @@ class EkmanEns:
 
 
 
-def _error(forecast, reference):
+def _error(forecast, reference, z_bounds=[None,None]):
     """Require identical coordinates rather than silently aligning by intersection """
-    forecast, reference = xr.align(forecast, reference, join="exact")
+    forecast, reference = xr.align(
+        forecast.sel(z=slice(z_bounds[0], z_bounds[1])), 
+        reference.sel(z=slice(z_bounds[0], z_bounds[1])), 
+        join="exact"
+        )
     return forecast - reference
 
 
-def rmse(forecast, reference, dim=None):
-    return np.sqrt((_error(forecast, reference)**2).mean(dim=dim))
+def rmse(forecast, reference, dim=None, z_bounds=[None,None]):
+    return np.sqrt((_error(forecast, reference, z_bounds=[None,None])**2).mean(dim=dim))
 
 
 def bias(forecast, reference, dim=None):

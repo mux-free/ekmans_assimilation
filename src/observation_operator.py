@@ -100,8 +100,8 @@ class ObservationOperator:
         obs_indices: ObsIndicesLike,
         state_dim: int,
         obs_std: float,
+        random_seed: int,
         num_states: int = 2,
-        random_seed: int = 14
     ):
             
         self.obs_states = obs_states
